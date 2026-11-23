@@ -32,6 +32,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "rtabmap/utilite/UThreadC.h"
 
+#include <atomic>
+
 /**
  * The class UThread is an abstract class for creating thread objects.
  * A UThread provides methods to create threads as an object-style fashion.
@@ -266,7 +268,9 @@ private:
 
 private:
     enum State{kSIdle, kSCreating, kSRunning, kSKilled}; /* Enum of states. */
-    State state_; 			/* The thread state. */
+    /* The state is written by the thread itself and read by other threads through
+     * isKilled()/isCreating()/isRunning()/isIdle(), so it must be atomic. */
+    std::atomic<State> state_; 	/* The thread state. */
     Priority priority_; 	/* The thread priority. */
     Handle handle_; 	/* The thread handle. */
     unsigned long threadId_; /* The thread id. */

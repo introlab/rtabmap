@@ -177,19 +177,19 @@ void UEventsManager::mainLoopKill()
 
 void UEventsManager::dispatchEvents()
 {
-    if(events_.size() == 0)
-    {
-        return;
-    }
-
     std::list<std::pair<UEvent*, const UEventsSender*> >::iterator it;
     std::list<std::pair<UEvent*, const UEventsSender*> > eventsBuf;
 
-    // Copy events in a buffer :
-    // Other threads can post events 
-    // while events are handled.
+    // Check, copy and clear under the same lock: other threads can post events
+    // while events are handled, so events_ must not be read outside eventsMutex_.
     eventsMutex_.lock();
     {
+        if(events_.size() == 0)
+        {
+            eventsMutex_.unlock();
+            return;
+        }
+
         eventsBuf = events_;
         events_.clear();
     }

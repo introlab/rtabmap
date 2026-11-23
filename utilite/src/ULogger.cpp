@@ -61,7 +61,7 @@ bool ULogger::printWhereFullPath_ = false;
 bool ULogger::printThreadID_ = false;
 bool ULogger::limitWhereLength_ = false;
 bool ULogger::buffered_ = false;
-ULogger::Level ULogger::level_ = kInfo; // By default, we show all info msgs + upper level (Warning, Error)
+std::atomic<ULogger::Level> ULogger::level_(kInfo); // By default, we show all info msgs + upper level (Warning, Error)
 ULogger::Level ULogger::eventLevel_ = kFatal;
 const char * ULogger::levelName_[5] = {"DEBUG", " INFO", " WARN", "ERROR", "FATAL"};
 ULogger* ULogger::instance_ = 0;
@@ -339,7 +339,7 @@ void ULogger::write(ULogger::Level level,
 		return;
 	}
 
-    if(level >= level_ || level >= eventLevel_)
+    if(level >= level_.load() || level >= eventLevel_)
     {
 #ifdef _WIN32
     	int color = 0;

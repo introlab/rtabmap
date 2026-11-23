@@ -44,6 +44,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <stdarg.h>
 
+#include <atomic>
+
 /**
  * \file ULogger.h
  * \brief ULogger class and convenient macros
@@ -348,8 +350,8 @@ public:
      * - kFatal
      * @param level the minimum level of the messages printed.
      */
-    static void setLevel(ULogger::Level level) {level_ = level;}
-    static ULogger::Level level() {return level_;}
+    static void setLevel(ULogger::Level level) {level_.store(level);}
+    static ULogger::Level level() {return level_.load();}
 
 	/**
 	 * An ULogEvent is sent on each message logged at the specified level.
@@ -562,7 +564,7 @@ private:
     /*
 	 * The severity of the log.
 	 */
-    static Level level_;
+    static std::atomic<Level> level_;
 
     /*
 	 * The severity at which the message is also sent in a ULogEvent.

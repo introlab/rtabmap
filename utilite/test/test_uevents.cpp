@@ -7,6 +7,7 @@
 #include <thread>
 #include <chrono>
 #include <atomic>
+#include <vector>
 
 // Test event classes
 class TestEvent : public UEvent
@@ -605,3 +606,38 @@ TEST(UEventsTest, HandlerCanRemoveItselfFromWithinHandleEvent)
     UEventsManager::removeHandler(&sentinel);
 }
 
+// dispatchEvents() used to read events_.size() outside eventsMutex_ while _postEvent()
+// appended to the same list under it (issue #1764). Posting from several threads while the
+// dispatcher drains must therefore neither lose events nor touch the list unlocked.
+TEST(UEventsTest, ConcurrentPostingAndDispatchingDeliversEveryEvent)
+{
+    TestHandler handler;
+    UEventsManager::addHandler(&handler);
+    handler.reset();
+
+    const int posters = 4;
+    const int perPoster = 50;
+    std::vector<std::thread> threads;
+    for(int t = 0; t < posters; ++t)
+    {
+        threads.emplace_back([&handler]() {
+            for(int i = 0; i < perPoster; ++i)
+            {
+                UEventsManager::post(new TestEvent(i), true);
+            }
+        });
+    }
+    for(std::thread & thread : threads)
+    {
+        thread.join();
+    }
+
+    UTimer timer;
+    while(handler.getEventCount() < posters * perPoster && timer.ticks() < 5.0)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    UEventsManager::removeHandler(&handler);
+
+    EXPECT_EQ(posters * perPoster, handler.getEventCount());
+}
