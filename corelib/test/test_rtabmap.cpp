@@ -3856,6 +3856,187 @@ TEST(RtabmapTest, DetectMoreLoopClosuresFiltersByNodeIdRange)
 	}
 }
 
+namespace {
+struct PathNode { float x; float y; int featSlot; };
+
+// Process one node per PathNode (ids 1..N), online loop closure suppressed.
+void processPath(Rtabmap & rtabmap, const std::vector<PathNode> & path)
+{
+	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	for(size_t i=0; i<path.size(); ++i)
+	{
+		// first pose is not identity, which would be interpreted as an odometry reset
+		ASSERT_TRUE(rtabmap.process(makeFeaturesData(i+1, path[i].featSlot), Transform(path[i].x + 0.01f, path[i].y, 0, 0, 0, 0), cov));
+	}
+	ASSERT_EQ(rtabmap.getLoopClosureId(), 0);
+}
+
+ParametersMap detectMoreLoopClosuresParams()
+{
+	ParametersMap params = badLoopClosureParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "0";
+	params[Parameters::kRtabmapLoopThr()] = "1"; // suppress online loop detection
+	params[Parameters::kMemBinDataKept()] = "true"; // keep feature data for post-hoc registration
+	params[Parameters::kMemSTMSize()] = "2";
+	return params;
+}
+
+std::set<std::pair<int, int> > loopClosuresOf(const Rtabmap & rtabmap, int maxId)
+{
+	std::set<std::pair<int, int> > out;
+	for(int id=1; id<=maxId; ++id)
+	{
+		const Signature * s = rtabmap.getMemory()->getSignature(id);
+		if(s)
+		{
+			for(const auto & kv : s->getLinks())
+			{
+				if(kv.second.type() != Link::kNeighbor)
+				{
+					out.insert(std::make_pair(std::min(id, kv.first), std::max(id, kv.first)));
+				}
+			}
+		}
+	}
+	return out;
+}
+} // namespace
+
+TEST(RtabmapTest, DetectMoreLoopClosuresInParallelFindsSameLoopClosures)
+{
+	// Out and back in a corridor: (1,9), (2,8), (3,7) and (4,6) revisit the
+	// same places with the same features, they are independent so they can
+	// be all in the same batch.
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,23}, {2,0,22}, {1,0,21}, {0,0,20}};
+	const std::set<std::pair<int, int> > expected = {{1,9}, {2,8}, {3,7}, {4,6}};
+
+	for(int threads : {1, 2, 4, 0})
+	{
+		SCOPED_TRACE(uFormat("threads=%d", threads));
+		Rtabmap rtabmap;
+		rtabmap.init(detectMoreLoopClosuresParams());
+		processPath(rtabmap, path);
+		EXPECT_EQ(4, rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, threads));
+		EXPECT_EQ(expected, loopClosuresOf(rtabmap, (int)path.size()));
+		EXPECT_EQ(path.size(), rtabmap.getLocalOptimizedPoses().size());
+		rtabmap.close(false);
+	}
+}
+
+TEST(RtabmapTest, DetectMoreLoopClosuresInParallelOnlyBatchesIndependentCandidates)
+{
+	// N1, N5 and N9 are at the same place with the same features: the
+	// candidates (1,5), (1,9) and (5,9) share nodes, so they cannot be in the
+	// same batch and only one loop closure per node is added per iteration
+	// (the triangle is completed after 3 iterations), like when detecting
+	// sequentially.
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {1,0,23},
+		{0,0,20}, {1,0,24}, {2,0,25}, {1,0,26},
+		{0,0,20}};
+	for(int iterations : {1, 3})
+	{
+		std::set<std::pair<int, int> > sequential;
+		for(int threads : {1, 4})
+		{
+			SCOPED_TRACE(uFormat("iterations=%d threads=%d", iterations, threads));
+			Rtabmap rtabmap;
+			rtabmap.init(detectMoreLoopClosuresParams());
+			processPath(rtabmap, path);
+			int added = rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, iterations, true, false, 0, 0.0f, -1, 0, 0, false, threads);
+			std::set<std::pair<int, int> > loopClosures = loopClosuresOf(rtabmap, (int)path.size());
+			EXPECT_EQ(iterations==1?1:3, added);
+			EXPECT_EQ((size_t)added, loopClosures.size());
+			if(threads == 1)
+			{
+				sequential = loopClosures;
+			}
+			else
+			{
+				EXPECT_EQ(sequential, loopClosures);
+			}
+			rtabmap.close(false);
+		}
+	}
+}
+
+TEST(RtabmapTest, DetectMoreLoopClosuresInParallelRejectsBatchInvalidTogether)
+{
+	// Odometry drifts by 0.4 m only on the last step (N8->N9). (1,9) and
+	// (2,8) both say "same place": (2,8) agrees with odometry, (1,9) alone
+	// spreads the drift over the whole loop, but together the drift is
+	// constrained on the small loop 1-2-8-9, making a too large error.
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,25}, {2,0,26}, {1,0,21}, {0,0.4f,20}};
+	ParametersMap params = detectMoreLoopClosuresParams();
+	// Alone, the max error ratio is ~0.2, together ~1.6
+	params[Parameters::kRGBDOptimizeMaxError()] = "1";
+
+	// Sequentially, (1,9) is checked first and accepted, then (2,8) is
+	// rejected with (1,9) already in the graph.
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processPath(rtabmap, path);
+		EXPECT_EQ(1, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1));
+		EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}}), loopClosuresOf(rtabmap, (int)path.size()));
+		rtabmap.close(false);
+	}
+	// In the same batch, both are valid individually but not together: we
+	// cannot know which one is wrong, so both are rejected.
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processPath(rtabmap, path);
+		EXPECT_EQ(0, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 2));
+		EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
+		rtabmap.close(false);
+	}
+}
+
+TEST(RtabmapTest, DetectMoreLoopClosuresDryRunDoesNotAddLoopClosures)
+{
+	const std::string dbPath = uniqueDbPath();
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,23}, {2,0,22}, {1,0,21}, {0,0,20}};
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(detectMoreLoopClosuresParams(), dbPath);
+		processPath(rtabmap, path);
+		rtabmap.close(true);
+	}
+	for(int threads : {1, 4})
+	{
+		SCOPED_TRACE(uFormat("threads=%d", threads));
+		Rtabmap rtabmap;
+		rtabmap.init(detectMoreLoopClosuresParams(), dbPath);
+		const std::map<int, Transform> posesBefore = rtabmap.getLocalOptimizedPoses();
+		EXPECT_EQ(4, rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, threads, true));
+		EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
+		EXPECT_EQ(posesBefore.size(), rtabmap.getLocalOptimizedPoses().size());
+		rtabmap.close(false);
+	}
+	// Nothing was saved in the database
+	{
+		DBDriver * driver = DBDriver::create();
+		ASSERT_TRUE(driver->openConnection(dbPath, false));
+		std::multimap<int, Link> links;
+		driver->getAllLinks(links, true, true);
+		for(const auto & kv : links)
+		{
+			EXPECT_TRUE(kv.second.type() == Link::kNeighbor || kv.second.type() == Link::kNeighborMerged)
+				<< kv.second.from() << "->" << kv.second.to() << " type=" << kv.second.type();
+		}
+		driver->closeConnection(false);
+		delete driver;
+	}
+	UFile::erase(dbPath);
+}
+
 TEST(RtabmapTest, DetectMoreLoopClosuresAddsConnectedWmNodesToTheLocalGraph)
 {
 	// Nodes in WM can be outside the local graph (e.g., linked to it only through

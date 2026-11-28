@@ -63,6 +63,10 @@ void showUsage()
 			"    --to_id #     Add loop closures only from/to nodes with ID <= this one (default 0: no upper bound).\n"
 			"                  With both, at least one node of each loop closure is in [from_id,to_id].\n"
 			"                  Ctrl-C saves the loop closures found so far: use --from_id to resume.\n"
+			"    --threads #   Number of loop closure candidates registered and validated in\n"
+			"                  parallel (default 1, 0 = number of cores). Candidates of a batch\n"
+			"                  are validated against the same graph, then all together.\n"
+			"    --dry         Detect loop closures without saving them in the database.\n"
 			"\n%s", Parameters::showUsage());
 	exit(1);
 }
@@ -116,6 +120,8 @@ int main(int argc, char * argv[])
 	int fromToMapId = -2;
 	int fromNodeId = 0;
 	int toNodeId = 0;
+	int threads = 1;
+	bool dryRun = false;
 	for(int i=1; i<argc-1; ++i)
 	{
 		if(std::strcmp(argv[i], "--help") == 0)
@@ -210,6 +216,22 @@ int main(int argc, char * argv[])
 				showUsage();
 			}
 		}
+		else if(std::strcmp(argv[i], "--threads") == 0)
+		{
+			++i;
+			if(i<argc-1)
+			{
+				threads = uStr2Int(argv[i]);
+			}
+			else
+			{
+				showUsage();
+			}
+		}
+		else if(std::strcmp(argv[i], "--dry") == 0)
+		{
+			dryRun = true;
+		}
 		else if(std::strcmp(argv[i], "--to_id") == 0)
 		{
 			++i;
@@ -233,6 +255,7 @@ int main(int argc, char * argv[])
 	// Add some optimizations (soft set, can be overriden by arguments)
 	inputParams.insert(ParametersPair(Parameters::kMemLoadVisualLocalFeaturesOnInit(), "false")); // don't need features already loaded in RAM
 	inputParams.insert(ParametersPair(Parameters::kMemIncrementalMemory(), "true")); // should be incremental to update links
+	inputParams.insert(ParametersPair(Parameters::kRGBDLoopClosureReextractFeatures(), "false")); // use features of the nodes, needed to register in parallel
 
 	std::string dbPath = argv[argc-1];
 	if(!UFile::exists(dbPath))
@@ -255,6 +278,11 @@ int main(int argc, char * argv[])
 	if(fromNodeId > 0 || toNodeId > 0)
 	{
 		printf("Node ID range = [%d,%d] (0=unbounded)\n", fromNodeId, toNodeId);
+	}
+	printf("Threads = %d%s\n", threads, threads<=0?" (number of cores)":"");
+	if(dryRun)
+	{
+		printf("Dry run: loop closures won't be saved in the database\n");
 	}
 
 	if(!intraSession && !interSession)
@@ -317,17 +345,21 @@ int main(int argc, char * argv[])
 
 	printf("Detecting...\n");
 	// On interruption (ctrl-c), keep the loop closures found so far
-	int detected = rtabmap.detectMoreLoopClosures(clusterRadiusMax, clusterAngle, iterations, intraSession, interSession, &progress, clusterRadiusMin, fromToMapId, fromNodeId, toNodeId, true);
+	int detected = rtabmap.detectMoreLoopClosures(clusterRadiusMax, clusterAngle, iterations, intraSession, interSession, &progress, clusterRadiusMin, fromToMapId, fromNodeId, toNodeId, true, threads, dryRun);
 	bool interrupted = !g_loopForever;
 	if(detected < 0)
 	{
 		printf("Loop closure detection failed!\n");
 	}
+	else if(dryRun)
+	{
+		printf("Dry run: %s %d loop closure(s), not saved.\n", interrupted?"detection interrupted after finding":"found", detected);
+	}
 	else if(interrupted)
 	{
 		printf("Detection interrupted. Saving the %d loop closure(s) found so far...\n", detected);
 	}
-	if(detected > 0 && haveOptimizedMap)
+	if(!dryRun && detected > 0 && haveOptimizedMap)
 	{
 		printf("The database has a global occupancy grid, regenerating one with new optimized graph!\n");
 		LocalGridCache cache;
@@ -337,7 +369,10 @@ int main(int argc, char * argv[])
 		{
 			SensorData data = rtabmap.getMemory()->getNodeData(iter->first, false, false, false, true);
 			data.uncompressData();
-			cache.add(iter->first, data.gridGroundCellsRaw(), data.gridObstacleCellsRaw(), data.gridEmptyCellsRaw(), data.gridCellSize(), data.gridViewPoint());
+			if(data.gridCellSize() > 0.0f) // skip nodes without local grid
+			{
+				cache.add(iter->first, data.gridGroundCellsRaw(), data.gridObstacleCellsRaw(), data.gridEmptyCellsRaw(), data.gridCellSize(), data.gridViewPoint());
+			}
 		}
 		grid.update(optimizedPoses);
 		cv::Mat map = grid.getMap(xMin, yMin);
@@ -355,7 +390,7 @@ int main(int argc, char * argv[])
 	// Restore original parameters before saving back the database
 	rtabmap.parseParameters(originalParameters);
 
-	rtabmap.close(detected>0);
+	rtabmap.close(!dryRun && detected>0);
 
 	// A negative count is a failure, and an interrupted detection is not complete
 	// (even if the loop closures found so far are saved).

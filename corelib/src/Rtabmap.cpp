@@ -71,6 +71,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <stdlib.h>
 #include <set>
+#include <list>
+#include <memory>
+#include <mutex>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #define LOG_F "LogF.txt"
 #define LOG_I "LogI.txt"
@@ -6562,7 +6568,9 @@ int Rtabmap::detectMoreLoopClosures(
 		int toFromMapId,
 		int fromNodeId,
 		int toNodeId,
-		bool keepLoopClosuresOnCancel)
+		bool keepLoopClosuresOnCancel,
+		int threads,
+		bool dryRun)
 {
 	UDEBUG("");
 	UASSERT(iterations>0);
@@ -6613,6 +6621,180 @@ int Rtabmap::detectMoreLoopClosures(
 			mapIds.insert(std::make_pair(iter->first, mapId));
 		}
 	}
+
+	// Candidates are processed in batches of "threads" independent clusters
+	// (no node in common): each one is registered and validated in parallel
+	// against the graph as it was at the beginning of the batch.
+#ifdef _OPENMP
+	if(threads <= 0)
+	{
+		threads = omp_get_max_threads();
+	}
+#else
+	if(threads > 1)
+	{
+		UWARN("RTAB-Map is not built with OpenMP support, detecting more loop closures with 1 thread instead of %d.", threads);
+	}
+	threads = 1;
+#endif
+	threads = std::max(threads, 1);
+
+	// Registration is done in parallel with the single registration object of
+	// Memory, which is safe only when the features are already in the nodes
+	// (not re-extracted) and the pipeline doesn't use non thread-safe resources.
+	int regStrategy = Parameters::defaultRegStrategy();
+	bool reextractFeatures = Parameters::defaultRGBDLoopClosureReextractFeatures();
+	bool localBundle = Parameters::defaultRGBDLocalBundleOnLoopClosure();
+	int nnType = Parameters::defaultVisCorNNType();
+	Parameters::parse(_parameters, Parameters::kRegStrategy(), regStrategy);
+	Parameters::parse(_parameters, Parameters::kRGBDLoopClosureReextractFeatures(), reextractFeatures);
+	Parameters::parse(_parameters, Parameters::kRGBDLocalBundleOnLoopClosure(), localBundle);
+	Parameters::parse(_parameters, Parameters::kVisCorNNType(), nnType);
+	// Without re-extraction, visual registration can only work with the features saved in the nodes
+	bool visualFeaturesRequired = !reextractFeatures && (regStrategy != 1 || !_proximityBySpace);
+	bool parallelRegistration = threads > 1;
+	if(threads > 1)
+	{
+		std::string reason;
+		if(reextractFeatures)
+		{
+			reason = uFormat("%s is true", Parameters::kRGBDLoopClosureReextractFeatures().c_str());
+		}
+		else if(localBundle)
+		{
+			reason = uFormat("%s is true", Parameters::kRGBDLocalBundleOnLoopClosure().c_str());
+		}
+		else if(regStrategy != 0)
+		{
+			reason = uFormat("%s=%d uses ICP", Parameters::kRegStrategy().c_str(), regStrategy);
+		}
+		else if(nnType == 4 || nnType == 6 || nnType == 10)
+		{
+			reason = uFormat("%s=%d (GPU or learned matcher)", Parameters::kVisCorNNType().c_str(), nnType);
+		}
+		if(!reason.empty())
+		{
+			parallelRegistration = false;
+			UWARN("Registrations of the loop closure candidates are done one at a time "
+				  "(only the graph optimizations are done in parallel) because %s.", reason.c_str());
+		}
+	}
+	UINFO("Detecting more loop closures with %d thread(s) (parallel registration=%s)", threads, parallelRegistration?"true":"false");
+
+	// One optimizer per thread: the first one is the current one
+	std::vector<std::unique_ptr<Optimizer> > extraOptimizers;
+	std::vector<Optimizer *> optimizers(1, _graphOptimizer);
+	for(int k=1; k<threads; ++k)
+	{
+		extraOptimizers.emplace_back(Optimizer::create(_graphOptimizer->type(), _parameters));
+		optimizers.push_back(extraOptimizers.back().get());
+	}
+
+	// Optimize "poses" with "links" and "newLinks" from rootId and check the graph errors.
+	// Return an empty string if accepted, otherwise the reason of the rejection.
+	// "poses" and "links" are not modified, so it can be called in parallel.
+	auto validateLinks = [&](
+			Optimizer * optimizer,
+			int rootId,
+			const std::vector<Link> & newLinks,
+			std::map<int, Transform> & optimizedPoses,
+			std::multimap<int, Link> & linksOut) -> std::string
+	{
+		std::multimap<int, Link> linksIn = links;
+		for(size_t k=0; k<newLinks.size(); ++k)
+		{
+			linksIn.insert(std::make_pair(newLinks[k].from(), newLinks[k]));
+		}
+		UASSERT(poses.find(rootId) != poses.end());
+		optimizedPoses.clear();
+		linksOut.clear();
+		optimizer->getConnectedGraph(rootId, poses, linksIn, optimizedPoses, linksOut);
+		UASSERT(optimizedPoses.find(rootId) != optimizedPoses.end());
+		optimizedPoses = optimizer->optimize(rootId, optimizedPoses, linksOut);
+		if(optimizedPoses.empty())
+		{
+			return "graph optimization has failed!";
+		}
+		graph::MaxGraphErrors maxGraphErrors = graph::computeMaxGraphErrors(optimizedPoses, linksOut);
+		if(maxGraphErrors.linearLink.isValid())
+		{
+			UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
+			if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
+			{
+				return uFormat("graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
+							"\"%s\" is %f.",
+							maxGraphErrors.linear,
+							maxGraphErrors.linearLink.from(),
+							maxGraphErrors.linearLink.to(),
+							maxGraphErrors.linearRatio,
+							sqrt(maxGraphErrors.linearLink.transVariance()),
+							Parameters::kRGBDOptimizeMaxError().c_str(),
+							_optimizationMaxError);
+			}
+			else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !optimizer->isRobust())
+			{
+				UERROR("Huge optimization error detected!"
+						"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
+						"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
+						maxGraphErrors.linearRatio,
+						maxGraphErrors.linearLink.from(),
+						maxGraphErrors.linearLink.to(),
+						maxGraphErrors.linearLink.type(),
+						maxGraphErrors.linear,
+						sqrt(maxGraphErrors.linearLink.transVariance()),
+						Parameters::kRGBDOptimizeMaxError().c_str());
+			}
+		}
+		else if(maxGraphErrors.angularLink.isValid())
+		{
+			UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
+			if(_optimizationMaxError > 0.0f && maxGraphErrors.angularRatio > _optimizationMaxError)
+			{
+				return uFormat("graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
+							"\"%s\" is %f m.",
+							maxGraphErrors.angular*180.0f/M_PI,
+							maxGraphErrors.angularLink.from(),
+							maxGraphErrors.angularLink.to(),
+							maxGraphErrors.angularRatio,
+							sqrt(maxGraphErrors.angularLink.rotVariance()),
+							Parameters::kRGBDOptimizeMaxError().c_str(),
+							_optimizationMaxError);
+			}
+			else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !optimizer->isRobust())
+			{
+				UERROR("Huge optimization error detected!"
+						"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
+						"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
+						maxGraphErrors.angularRatio,
+						maxGraphErrors.angularLink.from(),
+						maxGraphErrors.angularLink.to(),
+						maxGraphErrors.angularLink.type(),
+						maxGraphErrors.angular*180.0f/CV_PI,
+						sqrt(maxGraphErrors.angularLink.rotVariance()),
+						Parameters::kRGBDOptimizeMaxError().c_str());
+			}
+		}
+		return "";
+	};
+
+	struct Candidate
+	{
+		int from = 0;
+		int to = 0;
+		int clusterIndex = 0;
+		int rootId = 0;
+		Signature fromS;
+		Signature toS;
+		Transform guess;
+		Transform t;
+		RegistrationInfo info;
+		Link link;
+		std::map<int, Transform> optimizedPoses;
+		std::string rejection;
+		bool processed = false;
+		double registrationTime = 0.0;
+		double optimizationTime = 0.0;
+	};
 
 	bool canceled = false;
 	for(int n=0; n<iterations && !canceled; ++n)
@@ -6701,9 +6883,45 @@ int Rtabmap::detectMoreLoopClosures(
 				clustersBefore-clusters.size(), clustersBefore, Parameters::kMemSTMSize().c_str(), _memory->getMaxStMemSize());
 		}
 
-		int i=0;
-		std::set<int> addedLinks;
-		for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!= clusters.end(); ++iter, ++i)
+		// Candidates in clusters order
+		std::list<Candidate> pending;
+		{
+			int i=0;
+			std::set<std::pair<int, int> > added;
+			for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!= clusters.end(); ++iter, ++i)
+			{
+				int from = std::min(iter->first, iter->second);
+				int to = std::max(iter->first, iter->second);
+
+				int mapIdFrom = uValue(mapIds, from, 0);
+				int mapIdTo = uValue(mapIds, to, 0);
+
+				if(((interSession && mapIdFrom != mapIdTo) ||
+				    (intraSession && mapIdFrom == mapIdTo)) &&
+				   added.find(std::make_pair(from, to)) == added.end() &&
+				   rtabmap::graph::findLink(links, from, to) == links.end())
+				{
+					bool alreadyChecked = false;
+					for(std::multimap<int, int>::iterator jter = checkedLoopClosures.lower_bound(from);
+						!alreadyChecked && jter!=checkedLoopClosures.end() && jter->first == from;
+						++jter)
+					{
+						alreadyChecked = to == jter->second;
+					}
+					if(!alreadyChecked)
+					{
+						added.insert(std::make_pair(from, to));
+						pending.push_back(Candidate());
+						pending.back().from = from;
+						pending.back().to = to;
+						pending.back().clusterIndex = i;
+					}
+				}
+			}
+		}
+
+		std::set<int> addedLinks; // only one loop closure per node per iteration
+		while(!pending.empty() && !canceled)
 		{
 			if(processState && processState->isCanceled())
 			{
@@ -6715,205 +6933,214 @@ int Rtabmap::detectMoreLoopClosures(
 				break;
 			}
 
-			int from = iter->first;
-			int to = iter->second;
-			if(from > to)
+			// Select up to "threads" independent candidates (no node in
+			// common, nor with the loop closures already added in this iteration).
+			std::vector<Candidate> batch;
+			std::set<int> batchNodes;
+			for(std::list<Candidate>::iterator iter=pending.begin(); iter!=pending.end() && (int)batch.size() < threads;)
 			{
-				from = iter->second;
-				to = iter->first;
+				if(addedLinks.find(iter->from) != addedLinks.end() ||
+				   addedLinks.find(iter->to) != addedLinks.end())
+				{
+					iter = pending.erase(iter);
+					continue;
+				}
+				if(batchNodes.find(iter->from) != batchNodes.end() ||
+				   batchNodes.find(iter->to) != batchNodes.end())
+				{
+					// depends on a candidate of this batch, keep it for a next batch
+					++iter;
+					continue;
+				}
+				// Reverify if in the bounds with the current optimized graph
+				Transform delta = poses.at(iter->from).inverse() * poses.at(iter->to);
+				if(delta.getNorm() < clusterRadiusMax &&
+				   delta.getNorm() >= clusterRadiusMin)
+				{
+					batchNodes.insert(iter->from);
+					batchNodes.insert(iter->to);
+					batch.push_back(*iter);
+				}
+				iter = pending.erase(iter);
+			}
+			if(batch.empty())
+			{
+				continue;
 			}
 
-			int mapIdFrom = uValue(mapIds, from, 0);
-			int mapIdTo = uValue(mapIds, to, 0);
-
-			if((interSession && mapIdFrom != mapIdTo) ||
-			   (intraSession && mapIdFrom == mapIdTo))
+			// Load the nodes (database access, not done in parallel)
+			UTimer batchTimer;
+			for(size_t k=0; k<batch.size(); ++k)
 			{
-
-				bool alreadyChecked = false;
-				for(std::multimap<int, int>::iterator jter = checkedLoopClosures.lower_bound(from);
-					!alreadyChecked && jter!=checkedLoopClosures.end() && jter->first == from;
-					++jter)
+				Candidate & c = batch[k];
+				checkedLoopClosures.insert(std::make_pair(c.from, c.to));
+				c.fromS = getSignatureCopy(c.from, false, true, false, false, true, false);
+				c.toS = getSignatureCopy(c.to, false, true, false, false, true, false);
+				UASSERT(c.fromS.getWeight()>=0);
+				UASSERT(c.toS.getWeight()>=0);
+				if(visualFeaturesRequired &&
+				   (c.fromS.getWordsKpts().empty() || c.fromS.getWordsDescriptors().empty() ||
+				    c.toS.getWordsKpts().empty() || c.toS.getWordsDescriptors().empty()))
 				{
-					if(to == jter->second)
+					UDEBUG("Skipping %d->%d, nodes without features (features are not re-extracted)", c.from, c.to);
+					c.processed = true;
+					continue;
+				}
+				if(_proximityBySpace)
+				{
+					c.guess = poses.at(c.from).inverse() * poses.at(c.to);
+				}
+				// use first node of the map containing from
+				c.rootId = c.from;
+				for(std::map<int, Transform>::iterator ster=posesToCheckLoopClosures.begin(); ster!=posesToCheckLoopClosures.end(); ++ster)
+				{
+					if(uValue(mapIds, ster->first, 0) == c.fromS.mapId())
 					{
-						alreadyChecked = true;
+						c.rootId = ster->first;
+						break;
 					}
 				}
+			}
 
-				if(!alreadyChecked)
+			double batchLoadingTime = batchTimer.ticks();
+
+			// Register and validate each candidate against the graph of
+			// the beginning of the batch (one optimizer per candidate).
+			std::mutex registrationMutex;
+#ifdef _OPENMP
+			#pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
+#endif
+			for(int k=0; k<(int)batch.size(); ++k)
+			{
+				Candidate & c = batch[k];
+				if(c.processed || (processState && processState->isCanceled()))
 				{
-					// only add new links and one per cluster per iteration
-					if(addedLinks.find(from) == addedLinks.end() &&
-					   addedLinks.find(to) == addedLinks.end() &&
-					   rtabmap::graph::findLink(links, from, to) == links.end())
+					continue;
+				}
+				UTimer timer;
+				if(parallelRegistration)
+				{
+					c.t = _memory->computeTransform(c.fromS, c.toS, c.guess, &c.info);
+				}
+				else
+				{
+					std::lock_guard<std::mutex> lock(registrationMutex);
+					c.t = _memory->computeTransform(c.fromS, c.toS, c.guess, &c.info);
+				}
+				c.registrationTime = timer.ticks();
+				if(!c.t.isNull())
+				{
+					c.link = Link(c.from, c.to, Link::kUserClosure, c.t, getInformation(c.info.covariance));
+					std::multimap<int, Link> linksOut;
+					c.rejection = validateLinks(optimizers[k], c.rootId, std::vector<Link>(1, c.link), c.optimizedPoses, linksOut);
+					UASSERT(graph::findLink(linksOut, c.from, c.to) != linksOut.end());
+					c.optimizationTime = timer.ticks();
+				}
+				c.processed = true;
+			}
+
+			double batchProcessingTime = batchTimer.ticks();
+			if(processState && processState->isCanceled() && !keepLoopClosuresOnCancel)
+			{
+				return -1;
+			}
+
+			std::vector<Candidate*> accepted;
+			for(size_t k=0; k<batch.size(); ++k)
+			{
+				Candidate & c = batch[k];
+				if(!c.processed || c.t.isNull())
+				{
+					continue;
+				}
+				if(!c.rejection.empty())
+				{
+					UWARN("Rejecting edge %d->%d because %s (registration=%fs, optimization=%fs)",
+							c.from, c.to, c.rejection.c_str(), c.registrationTime, c.optimizationTime);
+				}
+				else
+				{
+					accepted.push_back(&c);
+				}
+			}
+
+			// The loop closures were validated independently, validate
+			// them together. If the graph is rejected, we cannot know
+			// which combination is wrong, so all of them are rejected.
+			if(accepted.size() == 1)
+			{
+				uInsert(poses, accepted[0]->optimizedPoses);
+			}
+			else if(accepted.size() > 1)
+			{
+				std::vector<Link> newLinks;
+				for(size_t k=0; k<accepted.size(); ++k)
+				{
+					newLinks.push_back(accepted[k]->link);
+				}
+				std::map<int, Transform> batchPoses;
+				std::string rejection;
+				// Loop closures not in the same connected graph are optimized separately
+				std::list<Candidate*> remaining(accepted.begin(), accepted.end());
+				UTimer timer;
+				while(!remaining.empty() && rejection.empty())
+				{
+					std::map<int, Transform> optimizedPoses;
+					std::multimap<int, Link> linksOut;
+					rejection = validateLinks(_graphOptimizer, remaining.front()->rootId, newLinks, optimizedPoses, linksOut);
+					uInsert(batchPoses, optimizedPoses);
+					size_t remainingBefore = remaining.size();
+					for(std::list<Candidate*>::iterator iter=remaining.begin(); iter!=remaining.end();)
 					{
-						// Reverify if in the bounds with the current optimized graph
-						Transform delta = poses.at(from).inverse() * poses.at(to);
-						if(delta.getNorm() < clusterRadiusMax &&
-						   delta.getNorm() >= clusterRadiusMin)
+						if(graph::findLink(linksOut, (*iter)->from, (*iter)->to) != linksOut.end())
 						{
-							checkedLoopClosures.insert(std::make_pair(from, to));
-
-							Signature fromS = getSignatureCopy(from, false, true, false, false, true, false);
-							Signature toS = getSignatureCopy(to, false, true, false, false, true, false);
-							UASSERT(fromS.getWeight()>=0);
-							UASSERT(toS.getWeight()>=0);
-
-							Transform guess;
-							if(_proximityBySpace && uContains(poses, from) && uContains(poses, to))
-							{
-								guess = poses.at(from).inverse() * poses.at(to);
-							}
-
-							RegistrationInfo info;
-							// use signatures instead of IDs because some signatures may not be in WM
-							Transform t = _memory->computeTransform(fromS, toS, guess, &info);
-
-							if(!t.isNull())
-							{
-								bool updateConstraints = true;
-
-								//optimize the graph to see if the new constraint is globally valid
-
-								int fromId = from;
-								int mapId = fromS.mapId();
-								// use first node of the map containing from
-								for(std::map<int, Transform>::iterator ster=posesToCheckLoopClosures.begin(); ster!=posesToCheckLoopClosures.end(); ++ster)
-								{
-									if(uValue(mapIds, ster->first, 0) == mapId)
-									{
-										fromId = ster->first;
-										break;
-									}
-								}
-								std::multimap<int, Link> linksIn = links;
-								linksIn.insert(std::make_pair(from, Link(from, to, Link::kUserClosure, t, getInformation(info.covariance))));
-								graph::MaxGraphErrors maxGraphErrors;
-								std::map<int, Transform> optimizedPoses;
-								std::multimap<int, Link> linksOut;
-								UASSERT(poses.find(fromId) != poses.end());
-								UASSERT_MSG(poses.find(from) != poses.end(), uFormat("id=%d poses=%d links=%d", from, (int)poses.size(), (int)links.size()).c_str());
-								UASSERT_MSG(poses.find(to) != poses.end(), uFormat("id=%d poses=%d links=%d", to, (int)poses.size(), (int)links.size()).c_str());
-								_graphOptimizer->getConnectedGraph(fromId, poses, linksIn, optimizedPoses, linksOut);
-								UASSERT(optimizedPoses.find(fromId) != optimizedPoses.end());
-								UASSERT_MSG(optimizedPoses.find(from) != optimizedPoses.end(), uFormat("id=%d poses=%d links=%d", from, (int)optimizedPoses.size(), (int)linksOut.size()).c_str());
-								UASSERT_MSG(optimizedPoses.find(to) != optimizedPoses.end(), uFormat("id=%d poses=%d links=%d", to, (int)optimizedPoses.size(), (int)linksOut.size()).c_str());
-								UASSERT(graph::findLink(linksOut, from, to) != linksOut.end());
-								optimizedPoses = _graphOptimizer->optimize(fromId, optimizedPoses, linksOut);
-								std::string msg;
-								if(optimizedPoses.size())
-								{
-									maxGraphErrors = graph::computeMaxGraphErrors(
-											optimizedPoses,
-											linksOut);
-									if(maxGraphErrors.linearLink.isValid())
-									{
-										UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
-										if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
-										{
-											msg = uFormat("Rejecting edge %d->%d because "
-														"graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
-														"\"%s\" is %f.",
-														from,
-														to,
-														maxGraphErrors.linear,
-														maxGraphErrors.linearLink.from(),
-														maxGraphErrors.linearLink.to(),
-														maxGraphErrors.linearRatio,
-														sqrt(maxGraphErrors.linearLink.transVariance()),
-														Parameters::kRGBDOptimizeMaxError().c_str(),
-														_optimizationMaxError);
-										}
-										else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !_graphOptimizer->isRobust())
-										{
-											UERROR("Huge optimization error detected!"
-													"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-													"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-													maxGraphErrors.linearRatio,
-													maxGraphErrors.linearLink.from(),
-													maxGraphErrors.linearLink.to(),
-													maxGraphErrors.linearLink.type(),
-													maxGraphErrors.linear,
-													sqrt(maxGraphErrors.linearLink.transVariance()),
-													Parameters::kRGBDOptimizeMaxError().c_str());
-										}
-									}
-									else if(maxGraphErrors.angularLink.isValid())
-									{
-										UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
-										if(_optimizationMaxError > 0.0f && maxGraphErrors.angularRatio > _optimizationMaxError)
-										{
-											msg = uFormat("Rejecting edge %d->%d because "
-														"graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
-														"\"%s\" is %f m.",
-														from,
-														to,
-														maxGraphErrors.angular*180.0f/M_PI,
-														maxGraphErrors.angularLink.from(),
-														maxGraphErrors.angularLink.to(),
-														maxGraphErrors.angularRatio,
-														sqrt(maxGraphErrors.angularLink.rotVariance()),
-														Parameters::kRGBDOptimizeMaxError().c_str(),
-														_optimizationMaxError);
-										}
-										else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !_graphOptimizer->isRobust())
-										{
-											UERROR("Huge optimization error detected!"
-													"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-													"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-													maxGraphErrors.angularRatio,
-													maxGraphErrors.angularLink.from(),
-													maxGraphErrors.angularLink.to(),
-													maxGraphErrors.angularLink.type(),
-													maxGraphErrors.angular*180.0f/CV_PI,
-													sqrt(maxGraphErrors.angularLink.rotVariance()),
-													Parameters::kRGBDOptimizeMaxError().c_str());
-										}
-									}
-								}
-								else
-								{
-									msg = uFormat("Rejecting edge %d->%d because graph optimization has failed!",
-												from,
-												to);
-								}
-								if(!msg.empty())
-								{
-									UWARN("%s", msg.c_str());
-									updateConstraints = false;
-								}
-								else
-								{
-									poses = optimizedPoses;
-								}
-
-								if(updateConstraints)
-								{
-									addedLinks.insert(from);
-									addedLinks.insert(to);
-									cv::Mat inf = getInformation(info.covariance);
-									links.insert(std::make_pair(from, Link(from, to, Link::kUserClosure, t, inf)));
-									loopClosuresAdded.push_back(Link(from, to, Link::kUserClosure, t, inf));
-									std::string msg = uFormat("Iteration %d/%d: Added loop closure %d->%d! (%d/%d)", n+1, iterations, from, to, i+1, (int)clusters.size());
-									UINFO("%s", msg.c_str());
-
-									if(processState)
-									{
-										if(!processState->callback(msg))
-										{
-											if(!keepLoopClosuresOnCancel)
-											{
-												return -1;
-											}
-											canceled = true;
-											break; // out of the clusters loop
-										}
-									}
-								}
-							}
+							iter = remaining.erase(iter);
+						}
+						else
+						{
+							++iter;
 						}
 					}
+					UASSERT(remaining.size() < remainingBefore);
+				}
+				if(rejection.empty())
+				{
+					uInsert(poses, batchPoses);
+				}
+				else
+				{
+					std::string ids;
+					for(size_t k=0; k<accepted.size(); ++k)
+					{
+						ids += uFormat("%s%d->%d", k>0?", ":"", accepted[k]->from, accepted[k]->to);
+					}
+					UWARN("Rejecting %d loop closures of the batch (%s), valid individually but not together: %s (optimization=%fs)",
+							(int)accepted.size(), ids.c_str(), rejection.c_str(), timer.ticks());
+					accepted.clear();
+				}
+			}
+
+			UINFO("Batch of %d candidates: loading=%fs, registration+optimization=%fs, joint optimization=%fs, accepted=%d",
+					(int)batch.size(), batchLoadingTime, batchProcessingTime, batchTimer.ticks(), (int)accepted.size());
+
+			for(size_t k=0; k<accepted.size(); ++k)
+			{
+				const Candidate & c = *accepted[k];
+				addedLinks.insert(c.from);
+				addedLinks.insert(c.to);
+				links.insert(std::make_pair(c.from, c.link));
+				loopClosuresAdded.push_back(c.link);
+				std::string msg = uFormat("Iteration %d/%d: Added loop closure %d->%d! (%d/%d, registration=%fs, optimization=%fs)",
+						n+1, iterations, c.from, c.to, c.clusterIndex+1, (int)clusters.size(), c.registrationTime, c.optimizationTime);
+				UINFO("%s", msg.c_str());
+				if(processState && !canceled && !processState->callback(msg))
+				{
+					if(!keepLoopClosuresOnCancel)
+					{
+						return -1;
+					}
+					// keep the other loop closures of this batch, they are already validated
+					canceled = true;
 				}
 			}
 		}
@@ -6958,6 +7185,12 @@ int Rtabmap::detectMoreLoopClosures(
 		UINFO("Optimizing graph with new links... done!");
 	}
 	UINFO("Total added %d loop closures.", (int)loopClosuresAdded.size());
+
+	if(dryRun)
+	{
+		UINFO("Dry run: the %d loop closures are not added to the map.", (int)loopClosuresAdded.size());
+		return (int)loopClosuresAdded.size();
+	}
 
 	if(loopClosuresAdded.size())
 	{

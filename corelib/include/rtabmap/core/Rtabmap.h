@@ -665,7 +665,16 @@ public:
 	 * @param keepLoopClosuresOnCancel If true, when @p state is canceled (or its callback
 	 *        returns false), stop the detection but still add the loop closures found so far,
 	 *        and return their count. If false, they are discarded and -1 is returned.
-	 * @return Number of loop closures added, or -1 on error
+	 * @param threads Number of loop closure candidates registered and validated in parallel
+	 *        (OpenMP), each one with its own graph optimizer, against the graph as it was at
+	 *        the beginning of their batch. Candidates of a batch don't share nodes. If more than
+	 *        one is accepted, they are optimized together and all rejected if the graph errors
+	 *        are too large. 0 means the number of cores. Registrations are done one at a time
+	 *        if the registration pipeline is not thread-safe (re-extracted features, ICP, GPU or
+	 *        learned matchers, local bundle adjustment). Without re-extraction of the features
+	 *        (@ref Parameters::kRGBDLoopClosureReextractFeatures()), only nodes with features are checked.
+	 * @param dryRun If true, the loop closures are detected but not added to the map.
+	 * @return Number of loop closures added (detected if @p dryRun), or -1 on error
 	 *         (e.g. not in RGB-D mode, no optimizer iterations) or on cancellation
 	 *         (unless @p keepLoopClosuresOnCancel is true).
 	 */
@@ -680,7 +689,9 @@ public:
 			int toFromMapId = -1,
 			int fromNodeId = 0,
 			int toNodeId = 0,
-			bool keepLoopClosuresOnCancel = false);
+			bool keepLoopClosuresOnCancel = false,
+			int threads = 1,
+			bool dryRun = false);
 	/**
 	 * @brief Runs a global bundle adjustment over the optimized graph.
 	 *
