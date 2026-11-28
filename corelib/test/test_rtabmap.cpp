@@ -3737,6 +3737,125 @@ TEST(RtabmapTest, DetectMoreLoopClosuresAddsLinksBetweenSpatialRevisits)
 	rtabmap.close(false);
 }
 
+namespace {
+// Simulates a user interruption (e.g., ctrl-c in rtabmap-detectMoreLoopClosures)
+// right after the first loop closure is found.
+class CancelOnFirstLoopClosureState : public ProgressState
+{
+public:
+	bool callback(const std::string & msg) const override
+	{
+		return msg.find("Added loop closure") == std::string::npos;
+	}
+};
+
+// Same 5-node chain as above: only N5 revisiting N1 can be found.
+void processRevisitChain(Rtabmap & rtabmap)
+{
+	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const int kMatchSlot = 30;
+	ASSERT_TRUE(rtabmap.process(makeFeaturesData(1, kMatchSlot), Transform(0.01f, 0, 0, 0, 0, 0), cov));
+	ASSERT_TRUE(rtabmap.process(makeFeaturesData(2, 2), Transform(1.0f, 0, 0, 0, 0, 0), cov));
+	ASSERT_TRUE(rtabmap.process(makeFeaturesData(3, 3), Transform(2.0f, 0, 0, 0, 0, 0), cov));
+	ASSERT_TRUE(rtabmap.process(makeFeaturesData(4, 4), Transform(1.0f, 0, 0, 0, 0, 0), cov));
+	ASSERT_TRUE(rtabmap.process(makeFeaturesData(5, kMatchSlot), Transform(0.01f, 0, 0, 0, 0, 0), cov));
+	ASSERT_EQ(rtabmap.getLoopClosureId(), 0);
+}
+
+bool hasLoopClosureBetween(const Rtabmap & rtabmap, int a, int b)
+{
+	const Signature * s = rtabmap.getMemory()->getSignature(a);
+	if(s)
+	{
+		for(const auto & kv : s->getLinks())
+		{
+			if(kv.first == b && kv.second.type() != Link::kNeighbor)
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+} // namespace
+
+TEST(RtabmapTest, DetectMoreLoopClosuresKeepsLoopClosuresFoundBeforeCancel)
+{
+	ParametersMap params = badLoopClosureParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "0";
+	params[Parameters::kRtabmapLoopThr()] = "1"; // suppress online loop detection
+	params[Parameters::kMemBinDataKept()] = "true"; // keep feature data for post-hoc registration
+	params[Parameters::kMemSTMSize()] = "2";
+
+	// Default: canceling discards the loop closures found so far.
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processRevisitChain(rtabmap);
+		CancelOnFirstLoopClosureState state;
+		EXPECT_EQ(rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 3, true, false, &state), -1);
+		EXPECT_FALSE(hasLoopClosureBetween(rtabmap, 1, 5) || hasLoopClosureBetween(rtabmap, 5, 1));
+		rtabmap.close(false);
+	}
+
+	// keepLoopClosuresOnCancel: the loop closure found before canceling is added.
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processRevisitChain(rtabmap);
+		CancelOnFirstLoopClosureState state;
+		EXPECT_EQ(rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 3, true, false, &state, 0.0f, -1, 0, 0, true), 1);
+		EXPECT_TRUE(hasLoopClosureBetween(rtabmap, 1, 5) || hasLoopClosureBetween(rtabmap, 5, 1));
+		const std::map<int, Transform> & poses = rtabmap.getLocalOptimizedPoses();
+		EXPECT_EQ(5u, poses.size());
+		rtabmap.close(false);
+	}
+
+	// Already canceled before starting: nothing is found, nothing to keep.
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processRevisitChain(rtabmap);
+		ProgressState state;
+		state.setCanceled(true);
+		EXPECT_EQ(rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 3, true, false, &state, 0.0f, -1, 0, 0, true), 0);
+		EXPECT_FALSE(hasLoopClosureBetween(rtabmap, 1, 5) || hasLoopClosureBetween(rtabmap, 5, 1));
+		rtabmap.close(false);
+	}
+}
+
+TEST(RtabmapTest, DetectMoreLoopClosuresFiltersByNodeIdRange)
+{
+	// Only the (N1,N5) loop closure can be found. It is kept if at least one
+	// of its nodes is in [fromNodeId,toNodeId] (0=unbounded).
+	ParametersMap params = badLoopClosureParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "0";
+	params[Parameters::kRtabmapLoopThr()] = "1"; // suppress online loop detection
+	params[Parameters::kMemBinDataKept()] = "true"; // keep feature data for post-hoc registration
+	params[Parameters::kMemSTMSize()] = "2";
+
+	struct Case { int from; int to; int expected; };
+	const Case cases[] = {
+		{0, 0, 1}, // not filtered
+		{2, 4, 0}, // neither N1 nor N5 in range
+		{2, 0, 1}, // lower bound only: N5 >= 2
+		{6, 0, 0}, // lower bound only: no node >= 6
+		{0, 1, 1}, // upper bound only: N1 <= 1
+		{5, 5, 1}, // N5 in range
+		{4, 2, -1} // invalid range
+	};
+	for(const Case & c : cases)
+	{
+		SCOPED_TRACE(uFormat("fromNodeId=%d toNodeId=%d", c.from, c.to));
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processRevisitChain(rtabmap);
+		EXPECT_EQ(rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, c.from, c.to), c.expected);
+		EXPECT_EQ(c.expected == 1, hasLoopClosureBetween(rtabmap, 1, 5) || hasLoopClosureBetween(rtabmap, 5, 1));
+		rtabmap.close(false);
+	}
+}
+
 TEST(RtabmapTest, DetectMoreLoopClosuresAddsConnectedWmNodesToTheLocalGraph)
 {
 	// Nodes in WM can be outside the local graph (e.g., linked to it only through

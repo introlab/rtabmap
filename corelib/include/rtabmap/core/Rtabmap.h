@@ -657,8 +657,17 @@ public:
 	 * @param clusterRadiusMin Minimum metric distance (m); pairs closer than this are
 	 *        considered already linked through neighbor links.
 	 * @param toFromMapId If >=0, restrict candidate pairs to nodes belonging to this map id.
+	 * @param fromNodeId If >0, restrict candidate pairs to those with at least one node
+	 *        with id >= fromNodeId (and <= toNodeId if set). 0 means no lower bound.
+	 * @param toNodeId If >0, restrict candidate pairs to those with at least one node
+	 *        with id <= toNodeId (and >= fromNodeId if set). 0 means no upper bound.
+	 *        If both are set, fromNodeId should be <= toNodeId, otherwise -1 is returned.
+	 * @param keepLoopClosuresOnCancel If true, when @p state is canceled (or its callback
+	 *        returns false), stop the detection but still add the loop closures found so far,
+	 *        and return their count. If false, they are discarded and -1 is returned.
 	 * @return Number of loop closures added, or -1 on error
-	 *         (e.g. not in RGB-D mode, no optimizer iterations).
+	 *         (e.g. not in RGB-D mode, no optimizer iterations) or on cancellation
+	 *         (unless @p keepLoopClosuresOnCancel is true).
 	 */
 	int detectMoreLoopClosures(
 			float clusterRadiusMax = 0.5f,
@@ -668,7 +677,10 @@ public:
 			bool interSession = true,
 			const ProgressState * state = 0,
 			float clusterRadiusMin = 0.0f,
-			int toFromMapId = -1);
+			int toFromMapId = -1,
+			int fromNodeId = 0,
+			int toNodeId = 0,
+			bool keepLoopClosuresOnCancel = false);
 	/**
 	 * @brief Runs a global bundle adjustment over the optimized graph.
 	 *

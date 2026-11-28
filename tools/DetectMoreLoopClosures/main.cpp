@@ -59,6 +59,10 @@ void showUsage()
 			"    --intra       Add only intra-session loop closures.\n"
 			"    --inter       Add only inter-session loop closures.\n"
 			"    --session #   Add loop closures only from/to that map session ID (use -1 for last session).\n"
+			"    --from_id #   Add loop closures only from/to nodes with ID >= this one (default 0: no lower bound).\n"
+			"    --to_id #     Add loop closures only from/to nodes with ID <= this one (default 0: no upper bound).\n"
+			"                  With both, at least one node of each loop closure is in [from_id,to_id].\n"
+			"                  Ctrl-C saves the loop closures found so far: use --from_id to resume.\n"
 			"\n%s", Parameters::showUsage());
 	exit(1);
 }
@@ -110,6 +114,8 @@ int main(int argc, char * argv[])
 	bool intraSession = false;
 	bool interSession = false;
 	int fromToMapId = -2;
+	int fromNodeId = 0;
+	int toNodeId = 0;
 	for(int i=1; i<argc-1; ++i)
 	{
 		if(std::strcmp(argv[i], "--help") == 0)
@@ -192,6 +198,35 @@ int main(int argc, char * argv[])
 				showUsage();
 			}
 		}
+		else if(std::strcmp(argv[i], "--from_id") == 0)
+		{
+			++i;
+			if(i<argc-1)
+			{
+				fromNodeId = uStr2Int(argv[i]);
+			}
+			else
+			{
+				showUsage();
+			}
+		}
+		else if(std::strcmp(argv[i], "--to_id") == 0)
+		{
+			++i;
+			if(i<argc-1)
+			{
+				toNodeId = uStr2Int(argv[i]);
+			}
+			else
+			{
+				showUsage();
+			}
+		}
+	}
+	if(fromNodeId < 0 || toNodeId < 0 || (fromNodeId > 0 && toNodeId > 0 && fromNodeId > toNodeId))
+	{
+		printf("Invalid node ID range: --from_id %d --to_id %d\n", fromNodeId, toNodeId);
+		showUsage();
 	}
 	ParametersMap inputParams = Parameters::parseArguments(argc,  argv);
 
@@ -216,6 +251,10 @@ int main(int argc, char * argv[])
 	else if(interSession)
 	{
 		printf("Inter-session only\n");
+	}
+	if(fromNodeId > 0 || toNodeId > 0)
+	{
+		printf("Node ID range = [%d,%d] (0=unbounded)\n", fromNodeId, toNodeId);
 	}
 
 	if(!intraSession && !interSession)
@@ -277,19 +316,18 @@ int main(int argc, char * argv[])
 	}
 
 	printf("Detecting...\n");
-	int detected = rtabmap.detectMoreLoopClosures(clusterRadiusMax, clusterAngle, iterations, intraSession, interSession, &progress, clusterRadiusMin, fromToMapId);
+	// On interruption (ctrl-c), keep the loop closures found so far
+	int detected = rtabmap.detectMoreLoopClosures(clusterRadiusMax, clusterAngle, iterations, intraSession, interSession, &progress, clusterRadiusMin, fromToMapId, fromNodeId, toNodeId, true);
+	bool interrupted = !g_loopForever;
 	if(detected < 0)
 	{
-		if(!g_loopForever)
-		{
-			printf("Detection interrupted. Loop closures found so far (if any) are not saved.\n");
-		}
-		else
-		{
-			printf("Loop closure detection failed!\n");
-		}
+		printf("Loop closure detection failed!\n");
 	}
-	else if(detected > 0 && haveOptimizedMap)
+	else if(interrupted)
+	{
+		printf("Detection interrupted. Saving the %d loop closure(s) found so far...\n", detected);
+	}
+	if(detected > 0 && haveOptimizedMap)
 	{
 		printf("The database has a global occupancy grid, regenerating one with new optimized graph!\n");
 		LocalGridCache cache;
@@ -319,7 +357,8 @@ int main(int argc, char * argv[])
 
 	rtabmap.close(detected>0);
 
-	// Only a negative count is a failure (detection failed or was interrupted).
+	// A negative count is a failure, and an interrupted detection is not complete
+	// (even if the loop closures found so far are saved).
 	// Finding zero new loop closures is a valid outcome, so exit 0.
-	return detected<0?1:0;
+	return detected<0 || interrupted?1:0;
 }

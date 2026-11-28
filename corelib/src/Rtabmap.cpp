@@ -6559,7 +6559,10 @@ int Rtabmap::detectMoreLoopClosures(
 		bool interSession,
 		const ProgressState * processState,
 		float clusterRadiusMin,
-		int toFromMapId)
+		int toFromMapId,
+		int fromNodeId,
+		int toNodeId,
+		bool keepLoopClosuresOnCancel)
 {
 	UDEBUG("");
 	UASSERT(iterations>0);
@@ -6577,6 +6580,11 @@ int Rtabmap::detectMoreLoopClosures(
 	if(!intraSession && !interSession)
 	{
 		UERROR("Intra and/or inter session argument should be true.");
+		return -1;
+	}
+	if(fromNodeId > 0 && toNodeId > 0 && fromNodeId > toNodeId)
+	{
+		UERROR("fromNodeId (%d) should be lower or equal to toNodeId (%d).", fromNodeId, toNodeId);
 		return -1;
 	}
 
@@ -6606,7 +6614,8 @@ int Rtabmap::detectMoreLoopClosures(
 		}
 	}
 
-	for(int n=0; n<iterations; ++n)
+	bool canceled = false;
+	for(int n=0; n<iterations && !canceled; ++n)
 	{
 		UINFO("Looking for more loop closures, clustering poses... (iteration=%d/%d, radius=%f m angle=%f rad)",
 				n+1, iterations, clusterRadiusMax, clusterAngle);
@@ -6636,6 +6645,31 @@ int Rtabmap::detectMoreLoopClosures(
 			if(clusters.empty())
 			{
 				UERROR("No clusters belong to mapId %d, aborting.", toFromMapId);
+				break;
+			}
+		}
+
+		if(fromNodeId > 0 || toNodeId > 0)
+		{
+			// Clusters are symmetric (a->b and b->a), so filtering on the first
+			// node keeps the pairs with at least one node in the range.
+			size_t clustersBefore = clusters.size();
+			for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!=clusters.end();)
+			{
+				if((fromNodeId > 0 && iter->first < fromNodeId) ||
+				   (toNodeId > 0 && iter->first > toNodeId))
+				{
+					iter = clusters.erase(iter);
+				}
+				else
+				{
+					++iter;
+				}
+			}
+			UINFO("Looking for more loop closures: filtered %ld/%ld clusters outside node range [%d,%d].", clustersBefore-clusters.size(), clustersBefore, fromNodeId, toNodeId);
+			if(clusters.empty())
+			{
+				UWARN("No clusters with nodes in range [%d,%d] (0=unbounded), aborting.", fromNodeId, toNodeId);
 				break;
 			}
 		}
@@ -6673,7 +6707,11 @@ int Rtabmap::detectMoreLoopClosures(
 		{
 			if(processState && processState->isCanceled())
 			{
-				return -1;
+				if(!keepLoopClosuresOnCancel)
+				{
+					return -1;
+				}
+				canceled = true;
 				break;
 			}
 
@@ -6862,10 +6900,14 @@ int Rtabmap::detectMoreLoopClosures(
 
 									if(processState)
 									{
-										UINFO("%s", msg.c_str());
 										if(!processState->callback(msg))
 										{
-											return -1;
+											if(!keepLoopClosuresOnCancel)
+											{
+												return -1;
+											}
+											canceled = true;
+											break; // out of the clusters loop
 										}
 									}
 								}
@@ -6876,14 +6918,22 @@ int Rtabmap::detectMoreLoopClosures(
 			}
 		}
 
-		if(processState)
+		if(processState && !canceled)
 		{
 			std::string msg = uFormat("Iteration %d/%d: Detected %d total loop closures!", n+1, iterations, (int)addedLinks.size()/2);
 			UINFO("%s", msg.c_str());
 			if(!processState->callback(msg))
 			{
-				return -1;
+				if(!keepLoopClosuresOnCancel)
+				{
+					return -1;
+				}
+				canceled = true;
 			}
+		}
+		else if(canceled)
+		{
+			UWARN("Iteration %d/%d: Canceled, keeping the %d loop closures detected so far.", n+1, iterations, (int)loopClosuresAdded.size());
 		}
 		else
 		{
