@@ -670,9 +670,10 @@ public:
 	 *        the beginning of their batch. Candidates of a batch don't share nodes. If more than
 	 *        one is accepted, they are optimized together and all rejected if the graph errors
 	 *        are too large. 0 means the number of cores. Registrations are done one at a time
-	 *        if the registration pipeline is not thread-safe (re-extracted features, ICP, GPU or
-	 *        learned matchers, local bundle adjustment). Without re-extraction of the features
-	 *        (@ref Parameters::kRGBDLoopClosureReextractFeatures()), only nodes with features are checked.
+	 *        if the registration pipeline is not thread-safe (re-extracted features, learned
+	 *        matchers, local bundle adjustment). Without re-extraction of the features
+	 *        (@ref Parameters::kRGBDLoopClosureReextractFeatures()), only nodes with features are
+	 *        checked. With ICP, only nodes with a scan are checked.
 	 * @param dryRun If true, the loop closures are detected but not added to the map.
 	 * @return Number of loop closures added (detected if @p dryRun), or -1 on error
 	 *         (e.g. not in RGB-D mode, no optimizer iterations) or on cancellation

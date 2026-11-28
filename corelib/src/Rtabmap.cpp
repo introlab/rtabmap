@@ -53,6 +53,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/utilite/UConversion.h>
 #include <rtabmap/utilite/UMath.h>
 #include <rtabmap/utilite/UProcessInfo.h>
+#include <rtabmap/utilite/UMutex.h>
 
 #ifdef RTABMAP_PYTHON
 #include "rtabmap/core/PythonInterface.h"
@@ -73,7 +74,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <set>
 #include <list>
 #include <memory>
-#include <mutex>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -6640,8 +6640,9 @@ int Rtabmap::detectMoreLoopClosures(
 	threads = std::max(threads, 1);
 
 	// Registration is done in parallel with the single registration object of
-	// Memory, which is safe only when the features are already in the nodes
-	// (not re-extracted) and the pipeline doesn't use non thread-safe resources.
+	// Memory, which is safe only when the features and scans are already in
+	// the nodes (not re-extracted, not loaded from the database during
+	// registration) and the pipeline doesn't use non thread-safe resources.
 	int regStrategy = Parameters::defaultRegStrategy();
 	bool reextractFeatures = Parameters::defaultRGBDLoopClosureReextractFeatures();
 	bool localBundle = Parameters::defaultRGBDLocalBundleOnLoopClosure();
@@ -6652,6 +6653,8 @@ int Rtabmap::detectMoreLoopClosures(
 	Parameters::parse(_parameters, Parameters::kVisCorNNType(), nnType);
 	// Without re-extraction, visual registration can only work with the features saved in the nodes
 	bool visualFeaturesRequired = !reextractFeatures && (regStrategy != 1 || !_proximityBySpace);
+	// ICP cannot work without scans
+	bool scanRequired = regStrategy != 0;
 	bool parallelRegistration = threads > 1;
 	if(threads > 1)
 	{
@@ -6664,13 +6667,9 @@ int Rtabmap::detectMoreLoopClosures(
 		{
 			reason = uFormat("%s is true", Parameters::kRGBDLocalBundleOnLoopClosure().c_str());
 		}
-		else if(regStrategy != 0)
+		else if(nnType == 6 || nnType == 10)
 		{
-			reason = uFormat("%s=%d uses ICP", Parameters::kRegStrategy().c_str(), regStrategy);
-		}
-		else if(nnType == 4 || nnType == 6 || nnType == 10)
-		{
-			reason = uFormat("%s=%d (GPU or learned matcher)", Parameters::kVisCorNNType().c_str(), nnType);
+			reason = uFormat("%s=%d (learned matcher)", Parameters::kVisCorNNType().c_str(), nnType);
 		}
 		if(!reason.empty())
 		{
@@ -6986,6 +6985,14 @@ int Rtabmap::detectMoreLoopClosures(
 					c.processed = true;
 					continue;
 				}
+				if(scanRequired &&
+				   (c.fromS.sensorData().laserScanCompressed().isEmpty() ||
+				    c.toS.sensorData().laserScanCompressed().isEmpty()))
+				{
+					UDEBUG("Skipping %d->%d, nodes without scan (required by %s=%d)", c.from, c.to, Parameters::kRegStrategy().c_str(), regStrategy);
+					c.processed = true;
+					continue;
+				}
 				if(_proximityBySpace)
 				{
 					c.guess = poses.at(c.from).inverse() * poses.at(c.to);
@@ -7006,7 +7013,7 @@ int Rtabmap::detectMoreLoopClosures(
 
 			// Register and validate each candidate against the graph of
 			// the beginning of the batch (one optimizer per candidate).
-			std::mutex registrationMutex;
+			UMutex registrationMutex;
 #ifdef _OPENMP
 			#pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
 #endif
@@ -7024,7 +7031,7 @@ int Rtabmap::detectMoreLoopClosures(
 				}
 				else
 				{
-					std::lock_guard<std::mutex> lock(registrationMutex);
+					UScopeMutex lock(registrationMutex);
 					c.t = _memory->computeTransform(c.fromS, c.toS, c.guess, &c.info);
 				}
 				c.registrationTime = timer.ticks();

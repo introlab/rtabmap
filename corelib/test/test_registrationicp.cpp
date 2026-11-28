@@ -35,6 +35,7 @@
 #include <opencv2/core.hpp>
 
 #include <cmath>
+#include <thread>
 #include <vector>
 
 #ifdef RTABMAP_POINTMATCHER
@@ -1255,6 +1256,67 @@ TEST_P(RegistrationIcpStrategyTest, PointToPlaneVariantRecoversSmallMotion)
 	ASSERT_FALSE(t.isNull()) << info.rejectedMsg;
 	EXPECT_LT(t.getDistance(truth), tol());
 	EXPECT_LT(t.getAngle(truth), tol());
+}
+
+TEST_P(RegistrationIcpStrategyTest, ConcurrentCallsGiveSameResultsAsSequential)
+{
+	// The same RegistrationIcp can be used by multiple threads at the same
+	// time (e.g., Rtabmap::detectMoreLoopClosures() with threads > 1).
+	// libpointmatcher's ICP keeps state between calls, so each call needs
+	// its own instance.
+	const LaserScan from = makeScan(makeRandomCloud());
+	std::vector<Transform> truths;
+	std::vector<LaserScan> tos;
+	for(int i=0; i<8; ++i)
+	{
+		truths.push_back(Transform(0.01f*(i+1), -0.005f*i, 0.003f*i, 0.0f, 0.0f, 0.01f*(i-4)));
+		tos.push_back(util3d::transformLaserScan(from, truths.back().inverse()));
+	}
+	RegistrationIcp reg(baseIcpParams(strategy()));
+	auto run = [&](int i) {
+		Signature fromS = makeSignature(1, from);
+		Signature toS = makeSignature(2, tos[i]);
+		RegistrationInfo info;
+		return reg.computeTransformation(fromS, toS, Transform::getIdentity(), &info);
+	};
+
+	std::vector<Transform> sequential;
+	for(size_t i=0; i<tos.size(); ++i)
+	{
+		sequential.push_back(run((int)i));
+		ASSERT_FALSE(sequential.back().isNull()) << "i=" << i;
+		EXPECT_LT(sequential.back().getDistance(truths[i]), tol()) << "i=" << i;
+	}
+
+	const int kThreads = 8;
+	const int kRepeats = 5;
+	std::vector<std::vector<Transform> > results(kThreads, std::vector<Transform>(tos.size()*kRepeats));
+	std::vector<std::thread> threads;
+	for(int k=0; k<kThreads; ++k)
+	{
+		threads.emplace_back([&, k]() {
+			for(size_t j=0; j<results[k].size(); ++j)
+			{
+				// each thread starts with a different pair
+				results[k][j] = run((int)((j+k)%tos.size()));
+			}
+		});
+	}
+	for(std::thread & t : threads)
+	{
+		t.join();
+	}
+	for(int k=0; k<kThreads; ++k)
+	{
+		for(size_t j=0; j<results[k].size(); ++j)
+		{
+			const size_t i = (j+k)%tos.size();
+			ASSERT_FALSE(results[k][j].isNull()) << "thread=" << k << " i=" << i;
+			EXPECT_LT(results[k][j].getDistance(sequential[i]), 1e-4f) << "thread=" << k << " i=" << i
+					<< " got=" << results[k][j].prettyPrint() << " sequential=" << sequential[i].prettyPrint();
+			EXPECT_LT(results[k][j].getAngle(sequential[i]), 1e-4f) << "thread=" << k << " i=" << i;
+		}
+	}
 }
 
 INSTANTIATE_TEST_SUITE_P(

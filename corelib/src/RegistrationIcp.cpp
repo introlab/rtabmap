@@ -50,6 +50,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #ifdef RTABMAP_POINTMATCHER
 #include "icp/libpointmatcher.h"
+#include "icp/libpointmatcher_pool.h"
 #endif
 
 namespace rtabmap {
@@ -180,8 +181,7 @@ RegistrationIcp::RegistrationIcp(IcpStrategy strategy, const ParametersMap & par
 	_ccFilterOutFarthestPoints (Parameters::defaultIcpCCFilterOutFarthestPoints()),
 	_ccMaxFinalRMS (Parameters::defaultIcpCCMaxFinalRMS()),
 	_debugExportFormat(Parameters::defaultIcpDebugExportFormat()),
-	_libpointmatcherICP(0),
-	_libpointmatcherICPFilters(0)
+	_libpointmatcherICPPool(0)
 {
 	this->parseParameters(parameters);
 }
@@ -189,8 +189,7 @@ RegistrationIcp::RegistrationIcp(IcpStrategy strategy, const ParametersMap & par
 RegistrationIcp::~RegistrationIcp()
 {
 #ifdef RTABMAP_POINTMATCHER
-	delete (PM::ICP*)_libpointmatcherICP;
-	delete (PM::ICP*)_libpointmatcherICPFilters;
+	delete (LibpointmatcherICPPool*)_libpointmatcherICPPool;
 #endif
 }
 
@@ -272,129 +271,23 @@ void RegistrationIcp::parseParameters(const ParametersMap & parameters)
 		_strategy = kIcpPCL;
 	}
 #else
-	delete (PM::ICP*)_libpointmatcherICP;
-	delete (PM::ICP*)_libpointmatcherICPFilters;
-	_libpointmatcherICP = 0;
-	_libpointmatcherICPFilters = 0;
+	delete (LibpointmatcherICPPool*)_libpointmatcherICPPool;
+	_libpointmatcherICPPool = 0;
 	if(_strategy==1)
 	{
 		_libpointmatcherConfig = UDirectory::expandHomeDir(_libpointmatcherConfig);
 		UDEBUG("libpointmatcher enabled! config=\"%s\"", _libpointmatcherConfig.c_str());
-		_libpointmatcherICP = new PM::ICP();
-		PM::ICP * icp = (PM::ICP*)_libpointmatcherICP;
-
-		bool useDefaults = true;
-		if(!_libpointmatcherConfig.empty())
-		{
-			// load YAML config
-			std::ifstream ifs(_libpointmatcherConfig.c_str());
-			if (ifs.good())
-			{
-				try {
-					icp->loadFromYaml(ifs);
-					useDefaults = false;
-
-					_libpointmatcherICPFilters = new PM::ICP();
-					PM::ICP * icpFilters = (PM::ICP*)_libpointmatcherICPFilters;
-					icpFilters->readingDataPointsFilters = icp->readingDataPointsFilters;
-					icpFilters->referenceDataPointsFilters = icp->referenceDataPointsFilters;
-
-					icp->readingDataPointsFilters.clear();
-					icp->readingDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
-
-					icp->referenceDataPointsFilters.clear();
-					icp->referenceDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
-				}
-				catch (const std::exception & e)
-				{
-					UFATAL("Error reading libpointmatcher config file \"%s\": %s", _libpointmatcherConfig.c_str(), e.what());
-				}
-			}
-			else
-			{
-				UERROR("Cannot open libpointmatcher config file \"%s\", using default values instead.", _libpointmatcherConfig.c_str());
-			}
-		}
-		if(useDefaults)
-		{
-			// Create the default ICP algorithm
-			// See the implementation of setDefault() to create a custom ICP algorithm
-			icp->setDefault();
-
-			icp->readingDataPointsFilters.clear();
-			icp->readingDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
-
-			icp->referenceDataPointsFilters.clear();
-			icp->referenceDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
-
-			PM::Parameters params;
-			params["maxDist"] = uNumber2Str(_maxCorrespondenceDistance);
-			params["knn"] = uNumber2Str(_libpointmatcherKnn);
-			params["epsilon"] = uNumber2Str(_libpointmatcherEpsilon);
-
-			if(_libpointmatcherIntensity)
-			{
-				icp->matcher.reset(new KDTreeMatcherIntensity<float>(params));
-			}
-			else
-			{
-#if POINTMATCHER_VERSION_INT >= 10300
-				icp->matcher = PM::get().MatcherRegistrar.create("KDTreeMatcher", params);
-#else
-				icp->matcher.reset(PM::get().MatcherRegistrar.create("KDTreeMatcher", params));
-#endif
-			}
-			params.clear();
-
-			params["ratio"] = uNumber2Str(_outlierRatio);
-			icp->outlierFilters.clear();
-			icp->outlierFilters.push_back(PM::get().OutlierFilterRegistrar.create("TrimmedDistOutlierFilter", params));
-			params.clear();
-			if(_pointToPlane)
-			{
-				params["maxAngle"] = uNumber2Str(_maxRotation<=0.0f?M_PI:_maxRotation);
-				icp->outlierFilters.push_back(PM::get().OutlierFilterRegistrar.create("SurfaceNormalOutlierFilter", params));
-				params.clear();
-
-				params["force2D"] = force3DoF()?"1":"0";
-
-				if(!force3DoF()&&_force4DoF)
-				{
-					params["force4DOF"] = "1";
-				}
-#if POINTMATCHER_VERSION_INT >= 10300
-				icp->errorMinimizer = PM::get().ErrorMinimizerRegistrar.create("PointToPlaneErrorMinimizer", params);
-#else
-				icp->errorMinimizer.reset(PM::get().ErrorMinimizerRegistrar.create("PointToPlaneErrorMinimizer", params));
-#endif
-				params.clear();
-			}
-			else
-			{
-#if POINTMATCHER_VERSION_INT >= 10300
-				icp->errorMinimizer = PM::get().ErrorMinimizerRegistrar.create("PointToPointErrorMinimizer");
-#else
-				icp->errorMinimizer.reset(PM::get().ErrorMinimizerRegistrar.create("PointToPointErrorMinimizer"));
-#endif
-			}
-
-			icp->transformationCheckers.clear();
-			params["maxIterationCount"] = uNumber2Str(_maxIterations);
-			icp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("CounterTransformationChecker", params));
-			params.clear();
-
-			params["minDiffRotErr"] =   uNumber2Str(_epsilon*_epsilon*100.0f);
-			params["minDiffTransErr"] = uNumber2Str(_epsilon*_epsilon);
-			params["smoothLength"] =    uNumber2Str(4);
-			icp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("DifferentialTransformationChecker", params));
-			params.clear();
-
-			params["maxRotationNorm"] = uNumber2Str(_maxRotation<=0.0f?M_PI:_maxRotation);
-			params["maxTranslationNorm"] =    uNumber2Str(_maxTranslation<=0.0f?std::numeric_limits<float>::max():_maxTranslation);
-			icp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("BoundTransformationChecker", params));
-			params.clear();
-		}
-		pointToPlane = icp->errorMinimizer->className.compare("PointToPlaneErrorMinimizer")==0;
+		// Create the first instance now to report config errors early. More
+		// are created if computeTransformation() is called from multiple
+		// threads at the same time.
+		void * icp = 0;
+		void * icpFilters = 0;
+		createLibpointmatcherICP(icp, icpFilters);
+		LibpointmatcherICPPool * pool = new LibpointmatcherICPPool(
+				[this](void *& newIcp, void *& newIcpFilters) {this->createLibpointmatcherICP(newIcp, newIcpFilters);});
+		pool->add(icp, icpFilters); // owned by the pool
+		_libpointmatcherICPPool = pool;
+		pointToPlane = ((PM::ICP*)icp)->errorMinimizer->className.compare("PointToPlaneErrorMinimizer")==0;
 	}
 #endif
 
@@ -413,6 +306,128 @@ void RegistrationIcp::parseParameters(const ParametersMap & parameters)
 	UASSERT_MSG(!_pointToPlane || (_pointToPlane && (_pointToPlaneK > 0 || _pointToPlaneRadius > 0.0f || pointToPlane)), uFormat("_pointToPlaneK=%d _pointToPlaneRadius=%f", _pointToPlaneK, _pointToPlaneRadius).c_str());
 }
 
+void RegistrationIcp::createLibpointmatcherICP(void *& icp, void *& icpFilters) const
+{
+	icp = 0;
+	icpFilters = 0;
+#ifdef RTABMAP_POINTMATCHER
+	PM::ICP * pmIcp = new PM::ICP();
+	icp = pmIcp;
+
+	bool useDefaults = true;
+	if(!_libpointmatcherConfig.empty())
+	{
+		// load YAML config
+		std::ifstream ifs(_libpointmatcherConfig.c_str());
+		if (ifs.good())
+		{
+			try {
+				pmIcp->loadFromYaml(ifs);
+				useDefaults = false;
+
+				PM::ICP * pmIcpFilters = new PM::ICP();
+				icpFilters = pmIcpFilters;
+				pmIcpFilters->readingDataPointsFilters = pmIcp->readingDataPointsFilters;
+				pmIcpFilters->referenceDataPointsFilters = pmIcp->referenceDataPointsFilters;
+
+				pmIcp->readingDataPointsFilters.clear();
+				pmIcp->readingDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
+
+				pmIcp->referenceDataPointsFilters.clear();
+				pmIcp->referenceDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
+			}
+			catch (const std::exception & e)
+			{
+				UFATAL("Error reading libpointmatcher config file \"%s\": %s", _libpointmatcherConfig.c_str(), e.what());
+			}
+		}
+		else
+		{
+			UERROR("Cannot open libpointmatcher config file \"%s\", using default values instead.", _libpointmatcherConfig.c_str());
+		}
+	}
+	if(useDefaults)
+	{
+		// Create the default ICP algorithm
+		// See the implementation of setDefault() to create a custom ICP algorithm
+		pmIcp->setDefault();
+
+		pmIcp->readingDataPointsFilters.clear();
+		pmIcp->readingDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
+
+		pmIcp->referenceDataPointsFilters.clear();
+		pmIcp->referenceDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
+
+		PM::Parameters params;
+		params["maxDist"] = uNumber2Str(_maxCorrespondenceDistance);
+		params["knn"] = uNumber2Str(_libpointmatcherKnn);
+		params["epsilon"] = uNumber2Str(_libpointmatcherEpsilon);
+
+		if(_libpointmatcherIntensity)
+		{
+			pmIcp->matcher.reset(new KDTreeMatcherIntensity<float>(params));
+		}
+		else
+		{
+#if POINTMATCHER_VERSION_INT >= 10300
+			pmIcp->matcher = PM::get().MatcherRegistrar.create("KDTreeMatcher", params);
+#else
+			pmIcp->matcher.reset(PM::get().MatcherRegistrar.create("KDTreeMatcher", params));
+#endif
+		}
+		params.clear();
+
+		params["ratio"] = uNumber2Str(_outlierRatio);
+		pmIcp->outlierFilters.clear();
+		pmIcp->outlierFilters.push_back(PM::get().OutlierFilterRegistrar.create("TrimmedDistOutlierFilter", params));
+		params.clear();
+		if(_pointToPlane)
+		{
+			params["maxAngle"] = uNumber2Str(_maxRotation<=0.0f?M_PI:_maxRotation);
+			pmIcp->outlierFilters.push_back(PM::get().OutlierFilterRegistrar.create("SurfaceNormalOutlierFilter", params));
+			params.clear();
+
+			params["force2D"] = force3DoF()?"1":"0";
+
+			if(!force3DoF()&&_force4DoF)
+			{
+				params["force4DOF"] = "1";
+			}
+#if POINTMATCHER_VERSION_INT >= 10300
+			pmIcp->errorMinimizer = PM::get().ErrorMinimizerRegistrar.create("PointToPlaneErrorMinimizer", params);
+#else
+			pmIcp->errorMinimizer.reset(PM::get().ErrorMinimizerRegistrar.create("PointToPlaneErrorMinimizer", params));
+#endif
+			params.clear();
+		}
+		else
+		{
+#if POINTMATCHER_VERSION_INT >= 10300
+			pmIcp->errorMinimizer = PM::get().ErrorMinimizerRegistrar.create("PointToPointErrorMinimizer");
+#else
+			pmIcp->errorMinimizer.reset(PM::get().ErrorMinimizerRegistrar.create("PointToPointErrorMinimizer"));
+#endif
+		}
+
+		pmIcp->transformationCheckers.clear();
+		params["maxIterationCount"] = uNumber2Str(_maxIterations);
+		pmIcp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("CounterTransformationChecker", params));
+		params.clear();
+
+		params["minDiffRotErr"] =   uNumber2Str(_epsilon*_epsilon*100.0f);
+		params["minDiffTransErr"] = uNumber2Str(_epsilon*_epsilon);
+		params["smoothLength"] =    uNumber2Str(4);
+		pmIcp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("DifferentialTransformationChecker", params));
+		params.clear();
+
+		params["maxRotationNorm"] = uNumber2Str(_maxRotation<=0.0f?M_PI:_maxRotation);
+		params["maxTranslationNorm"] =    uNumber2Str(_maxTranslation<=0.0f?std::numeric_limits<float>::max():_maxTranslation);
+		pmIcp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("BoundTransformationChecker", params));
+		params.clear();
+	}
+#endif
+}
+
 Transform RegistrationIcp::computeTransformationImpl(
 			Signature & fromSignature,
 			Signature & toSignature,
@@ -421,10 +436,12 @@ Transform RegistrationIcp::computeTransformationImpl(
 {
 	bool pointToPlane = _pointToPlane;
 #ifdef RTABMAP_POINTMATCHER
+	// libpointmatcher's ICP is not thread-safe: use one instance per call
+	LibpointmatcherICPLease libpointmatcherICP(_strategy==1?(LibpointmatcherICPPool*)_libpointmatcherICPPool:0);
 	if(_strategy==1)
 	{
-		PM::ICP * icp = (PM::ICP*)_libpointmatcherICP;
-		pointToPlane = icp->errorMinimizer->className.compare("PointToPlaneErrorMinimizer")==0;
+		UASSERT(libpointmatcherICP.icp() != 0);
+		pointToPlane = libpointmatcherICP.icp()->errorMinimizer->className.compare("PointToPlaneErrorMinimizer")==0;
 	}
 #endif
 
@@ -477,9 +494,9 @@ Transform RegistrationIcp::computeTransformationImpl(
 				pointToPlane?_pointToPlaneRadius:0.0f,
 				pointToPlane?_pointToPlaneGroundNormalsUp:0.0f);
 #ifdef RTABMAP_POINTMATCHER
-		if(_strategy==1 && _libpointmatcherICPFilters)
+		if(_strategy==1 && libpointmatcherICP.icpFilters())
 		{
-			PM::ICP & filters = *((PM::ICP*)_libpointmatcherICPFilters);
+			PM::ICP & filters = *libpointmatcherICP.icpFilters();
 			UDEBUG("icp.referenceDataPointsFilters.size()=%d", (int)filters.referenceDataPointsFilters.size());
 			if(filters.referenceDataPointsFilters.size()>1 ||
 			   (filters.referenceDataPointsFilters.size() == 1 && filters.referenceDataPointsFilters[0]->className.compare("IdentityDataPointsFilter")!=0))
@@ -518,9 +535,9 @@ Transform RegistrationIcp::computeTransformationImpl(
 				pointToPlane?_pointToPlaneRadius:0.0f,
 				pointToPlane?_pointToPlaneGroundNormalsUp:0.0f);
 #ifdef RTABMAP_POINTMATCHER
-		if(_strategy == 1 && _libpointmatcherICPFilters)
+		if(_strategy == 1 && libpointmatcherICP.icpFilters())
 		{
-			PM::ICP & filters = *((PM::ICP*)_libpointmatcherICPFilters);
+			PM::ICP & filters = *libpointmatcherICP.icpFilters();
 			UDEBUG("icp.readingDataPointsFilters.size()=%d", (int)filters.readingDataPointsFilters.size());
 			if(filters.readingDataPointsFilters.size()>1 ||
 			   (filters.readingDataPointsFilters.size() == 1 && filters.readingDataPointsFilters[0]->className.compare("IdentityDataPointsFilter")!=0))
@@ -727,8 +744,8 @@ Transform RegistrationIcp::computeTransformationImpl(
 					PM::TransformationParameters T;
 					try
 					{
-						UASSERT(_libpointmatcherICP != 0);
-						PM::ICP & icp = *((PM::ICP*)_libpointmatcherICP);
+						UASSERT(libpointmatcherICP.icp() != 0);
+						PM::ICP & icp = *libpointmatcherICP.icp();
 						UDEBUG("libpointmatcher icp... (if there is a seg fault here, make sure all third party libraries are built with same Eigen version.)");
 						T = icp(data, ref);
 						// CounterTransformationChecker (added first by parseParameters()) tracks
@@ -816,8 +833,8 @@ Transform RegistrationIcp::computeTransformationImpl(
 					PM::TransformationParameters T;
 					try
 					{
-						UASSERT(_libpointmatcherICP != 0);
-						PM::ICP & icp = *((PM::ICP*)_libpointmatcherICP);
+						UASSERT(libpointmatcherICP.icp() != 0);
+						PM::ICP & icp = *libpointmatcherICP.icp();
 						UDEBUG("libpointmatcher icp... (if there is a seg fault here, make sure all third party libraries are built with same Eigen version.)");
 						if(tooLowComplexityForPlaneToPlane)
 						{
