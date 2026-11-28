@@ -5302,11 +5302,15 @@ void Rtabmap::setInitialGuessFromPreviousMaps(
 		const std::multimap<int, Link> & links,
 		std::map<int, Transform> & poses) const
 {
-	if(_previousMapsOptimizedPoses.empty() || poses.find(fromId) == poses.end())
+	if((guessPoses.empty() && _previousMapsOptimizedPoses.empty()) || poses.find(fromId) == poses.end())
 	{
 		return;
 	}
-	// Groups of poses: 0 is the current local map (guess), then the previous maps
+	// Groups of poses: 0 is the current local map (guess), then the previous maps.
+	// Without previous maps, the guess alone is used: the nodes already optimized
+	// keep their optimized poses (only the new ones are recomputed from the
+	// links), so that the optimization doesn't start again from poses chained
+	// from the links, which can be far from the solution on large graphs.
 	std::vector<const std::map<int, Transform> *> groups;
 	groups.push_back(&guessPoses);
 	for(std::list<std::map<int, Transform> >::const_iterator iter=_previousMapsOptimizedPoses.begin(); iter!=_previousMapsOptimizedPoses.end(); ++iter)
@@ -5365,10 +5369,6 @@ void Rtabmap::setInitialGuessFromPreviousMaps(
 	for(size_t i=1; i<alignments.size(); ++i)
 	{
 		alignedPreviousMaps += alignments[i].isNull()?0:1;
-	}
-	if(alignedPreviousMaps == 0 || (alignedPreviousMaps == 1 && alignments[0].isNull()))
-	{
-		return; // only the root's group: not connected to previous maps
 	}
 
 	int fromPrevious = 0;
@@ -6571,7 +6571,8 @@ int Rtabmap::detectMoreLoopClosures(
 		int toNodeId,
 		bool keepLoopClosuresOnCancel,
 		int threads,
-		bool dryRun)
+		bool dryRun,
+		int cacheSizeMB)
 {
 	UDEBUG("");
 	UASSERT(iterations>0);
@@ -6693,42 +6694,13 @@ int Rtabmap::detectMoreLoopClosures(
 	// Optimize "poses" with "links" and "newLinks" from rootId and check the graph errors.
 	// Return an empty string if accepted, otherwise the reason of the rejection.
 	// "poses" and "links" are not modified, so it can be called in parallel.
-	auto validateLinks = [&](
-			Optimizer * optimizer,
-			int rootId,
-			const std::vector<Link> & newLinks,
-			std::map<int, Transform> & optimizedPoses,
-			std::multimap<int, Link> & linksOut,
-			int * iterationsDone = 0) -> std::string
+	// Check the errors of an optimized graph. Return an empty string if
+	// accepted, otherwise the reason of the rejection.
+	auto checkGraphErrors = [&](
+			const Optimizer * optimizer,
+			const std::map<int, Transform> & optimizedPoses,
+			const std::multimap<int, Link> & linksOut) -> std::string
 	{
-		std::multimap<int, Link> linksIn = links;
-		for(size_t k=0; k<newLinks.size(); ++k)
-		{
-			linksIn.insert(std::make_pair(newLinks[k].from(), newLinks[k]));
-		}
-		UASSERT(poses.find(rootId) != poses.end());
-		optimizedPoses.clear();
-		linksOut.clear();
-		optimizer->getConnectedGraph(rootId, poses, linksIn, optimizedPoses, linksOut);
-		UASSERT(optimizedPoses.find(rootId) != optimizedPoses.end());
-		// getConnectedGraph() recomputes the poses by chaining the links from
-		// the root. Start instead from the current optimized graph, so that
-		// the optimization only has to absorb the new links: it converges in
-		// a few iterations and doesn't fall in a local minimum that the
-		// chained poses could lead to on large graphs.
-		for(std::map<int, Transform>::iterator iter=optimizedPoses.begin(); iter!=optimizedPoses.end(); ++iter)
-		{
-			std::map<int, Transform>::const_iterator jter = poses.find(iter->first);
-			if(jter != poses.end())
-			{
-				iter->second = jter->second;
-			}
-		}
-		optimizedPoses = optimizer->optimize(rootId, optimizedPoses, linksOut, 0, 0, iterationsDone);
-		if(optimizedPoses.empty())
-		{
-			return "graph optimization has failed!";
-		}
 		graph::MaxGraphErrors maxGraphErrors = graph::computeMaxGraphErrors(optimizedPoses, linksOut);
 		if(maxGraphErrors.linearLink.isValid())
 		{
@@ -6791,6 +6763,45 @@ int Rtabmap::detectMoreLoopClosures(
 		return "";
 	};
 
+	auto validateLinks = [&](
+			Optimizer * optimizer,
+			int rootId,
+			const std::vector<Link> & newLinks,
+			std::map<int, Transform> & optimizedPoses,
+			std::multimap<int, Link> & linksOut,
+			int * iterationsDone = 0) -> std::string
+	{
+		std::multimap<int, Link> linksIn = links;
+		for(size_t k=0; k<newLinks.size(); ++k)
+		{
+			linksIn.insert(std::make_pair(newLinks[k].from(), newLinks[k]));
+		}
+		UASSERT(poses.find(rootId) != poses.end());
+		optimizedPoses.clear();
+		linksOut.clear();
+		optimizer->getConnectedGraph(rootId, poses, linksIn, optimizedPoses, linksOut);
+		UASSERT(optimizedPoses.find(rootId) != optimizedPoses.end());
+		// getConnectedGraph() recomputes the poses by chaining the links from
+		// the root. Start instead from the current optimized graph, so that
+		// the optimization only has to absorb the new links: it converges in
+		// a few iterations and doesn't fall in a local minimum that the
+		// chained poses could lead to on large graphs.
+		for(std::map<int, Transform>::iterator iter=optimizedPoses.begin(); iter!=optimizedPoses.end(); ++iter)
+		{
+			std::map<int, Transform>::const_iterator jter = poses.find(iter->first);
+			if(jter != poses.end())
+			{
+				iter->second = jter->second;
+			}
+		}
+		optimizedPoses = optimizer->optimize(rootId, optimizedPoses, linksOut, 0, 0, iterationsDone);
+		if(optimizedPoses.empty())
+		{
+			return "graph optimization has failed!";
+		}
+		return checkGraphErrors(optimizer, optimizedPoses, linksOut);
+	};
+
 	struct Candidate
 	{
 		int from = 0;
@@ -6814,6 +6825,63 @@ int Rtabmap::detectMoreLoopClosures(
 	};
 
 	bool canceled = false;
+
+	// Cache of the loaded nodes: with a large cluster radius, a node is part of
+	// many candidates, so it would be loaded again and again from the database.
+	// The least recently used nodes are removed when it is over its size.
+	struct NodeCache
+	{
+		struct Entry
+		{
+			Signature node;
+			size_t bytes;
+			std::list<int>::iterator lruIter;
+		};
+		UMutex mutex;
+		std::map<int, Entry> nodes;
+		std::list<int> lru; // most recently used first
+		size_t bytes = 0;
+		size_t maxBytes = 0;
+		int hits = 0;
+		int misses = 0;
+	} nodeCache;
+	nodeCache.maxBytes = cacheSizeMB>0?size_t(cacheSizeMB)*1024*1024:0;
+	auto loadNode = [&](int id) -> Signature
+	{
+		if(nodeCache.maxBytes > 0)
+		{
+			UScopeMutex lock(nodeCache.mutex);
+			std::map<int, NodeCache::Entry>::iterator iter = nodeCache.nodes.find(id);
+			if(iter != nodeCache.nodes.end())
+			{
+				nodeCache.lru.splice(nodeCache.lru.begin(), nodeCache.lru, iter->second.lruIter);
+				++nodeCache.hits;
+				return iter->second.node; // shares the data (not modified by the registration)
+			}
+		}
+		Signature node = getSignatureCopy(id, false, true, false, false, true, false);
+		if(nodeCache.maxBytes > 0)
+		{
+			size_t bytes = node.getMemoryUsed();
+			UScopeMutex lock(nodeCache.mutex);
+			++nodeCache.misses;
+			if(nodeCache.nodes.find(id) == nodeCache.nodes.end()) // not loaded by another thread meanwhile
+			{
+				nodeCache.lru.push_front(id);
+				NodeCache::Entry entry = {node, bytes, nodeCache.lru.begin()};
+				nodeCache.nodes.insert(std::make_pair(id, entry));
+				nodeCache.bytes += bytes;
+				while(nodeCache.bytes > nodeCache.maxBytes && nodeCache.lru.size() > 1)
+				{
+					std::map<int, NodeCache::Entry>::iterator oldest = nodeCache.nodes.find(nodeCache.lru.back());
+					nodeCache.bytes -= oldest->second.bytes;
+					nodeCache.nodes.erase(oldest);
+					nodeCache.lru.pop_back();
+				}
+			}
+		}
+		return node;
+	};
 	for(int n=0; n<iterations && !canceled; ++n)
 	{
 		UINFO("Looking for more loop closures, clustering poses... (iteration=%d/%d, radius=%f m angle=%f rad)",
@@ -7133,14 +7201,14 @@ int Rtabmap::detectMoreLoopClosures(
 					UTimer timer;
 					if(parallelRegistration)
 					{
-						c->fromS = getSignatureCopy(c->from, false, true, false, false, true, false);
-						c->toS = getSignatureCopy(c->to, false, true, false, false, true, false);
+						c->fromS = loadNode(c->from);
+						c->toS = loadNode(c->to);
 					}
 					else
 					{
 						UScopeMutex lock(pickMutex);
-						c->fromS = getSignatureCopy(c->from, false, true, false, false, true, false);
-						c->toS = getSignatureCopy(c->to, false, true, false, false, true, false);
+						c->fromS = loadNode(c->from);
+						c->toS = loadNode(c->to);
 					}
 					c->loadingTime = timer.ticks();
 					UASSERT(c->fromS.getWeight()>=0);
@@ -7403,8 +7471,10 @@ int Rtabmap::detectMoreLoopClosures(
 				return -1;
 			}
 
-			UINFO("Batch of %d candidates (%d validated): loading=%fs, loading+registration+validation=%fs, joint optimization=%fs, passed=%d, unverified=%d, rechecked=%d",
-					(int)batch.size(), validating, batchLoadingTime, batchProcessingTime, batchTimer.ticks(), (int)passed.size(), (int)unverified.size(), (int)recheck.size());
+			UINFO("Batch of %d candidates (%d validated): loading=%fs, loading+registration+validation=%fs, joint optimization=%fs, passed=%d, unverified=%d, rechecked=%d%s",
+					(int)batch.size(), validating, batchLoadingTime, batchProcessingTime, batchTimer.ticks(), (int)passed.size(), (int)unverified.size(), (int)recheck.size(),
+					nodeCache.maxBytes>0?uFormat(", node cache: %d nodes, %d MB, hits=%d misses=%d",
+							(int)nodeCache.nodes.size(), int(nodeCache.bytes/(1024*1024)), nodeCache.hits, nodeCache.misses).c_str():"");
 
 			int progress = totalCandidates>0?(100*(totalCandidates - (int)pending.size()))/totalCandidates:100;
 			if(progress >= nextProgress && !batch.empty())
@@ -7489,12 +7559,23 @@ int Rtabmap::detectMoreLoopClosures(
 		UINFO("Optimizing graph with new links (%d nodes, %d constraints)...",
 				(int)poses.size(), (int)links.size());
 		int fromId = _optimizeFromGraphEnd?poses.rbegin()->first:poses.begin()->first;
-		poses = _graphOptimizer->optimize(fromId, poses, links, 0);
-		if(poses.size() == 0)
+		std::map<int, Transform> optimizedPoses = _graphOptimizer->optimize(fromId, poses, links, 0);
+		if(optimizedPoses.size() == 0)
 		{
 			UERROR("Optimization failed! Rejecting all loop closures...");
 			loopClosuresAdded.clear();
 			return -1;
+		}
+		// The loop closures were validated, but make sure the optimization
+		// didn't converge to a wrong solution (e.g., a local minimum).
+		std::string rejection = checkGraphErrors(_graphOptimizer, optimizedPoses, links);
+		if(rejection.empty())
+		{
+			poses = optimizedPoses;
+		}
+		else
+		{
+			UWARN("Optimizing graph with new links: %s Keeping the poses of the last validation.", rejection.c_str());
 		}
 		UINFO("Optimizing graph with new links... done!");
 	}
@@ -7521,11 +7602,21 @@ int Rtabmap::detectMoreLoopClosures(
 		if(lastSignature)
 		{
 			std::map<int, Transform> localPoses = poses;
+			std::multimap<int, Link> localLinks;
 			cv::Mat covariance;
-			this->optimizeCurrentMap(lastSignature->id(), false, localPoses, covariance);
+			this->optimizeCurrentMap(lastSignature->id(), false, localPoses, covariance, &localLinks);
+			// Make sure the optimization didn't converge to a wrong solution
+			// (e.g., a local minimum), as this graph is the one saved.
+			std::string rejection = localPoses.empty()?"":checkGraphErrors(_graphOptimizer, localPoses, localLinks);
 			if(localPoses.empty())
 			{
 				UERROR("Optimization of the local graph failed! Keeping the previous one.");
+			}
+			else if(!rejection.empty())
+			{
+				UERROR("Optimization of the local graph with the new loop closures: %s Keeping the previous "
+					   "optimized graph (the loop closures are added, but not in the optimized graph until "
+					   "the next optimization).", rejection.c_str());
 			}
 			else
 			{

@@ -675,6 +675,9 @@ public:
 	 *        (@ref Parameters::kRGBDLoopClosureReextractFeatures()), only nodes with features are
 	 *        checked. With ICP, only nodes with a scan are checked.
 	 * @param dryRun If true, the loop closures are detected but not added to the map.
+	 * @param cacheSizeMB Size (MB) of a cache of the nodes loaded for registration, which are
+	 *        then not loaded again from the database for the next candidates they are in
+	 *        (the least recently used are removed when it is full). 0 disables the cache.
 	 * @return Number of loop closures added (detected if @p dryRun), or -1 on error
 	 *         (e.g. not in RGB-D mode, no optimizer iterations) or on cancellation
 	 *         (unless @p keepLoopClosuresOnCancel is true).
@@ -692,7 +695,8 @@ public:
 			int toNodeId = 0,
 			bool keepLoopClosuresOnCancel = false,
 			int threads = 1,
-			bool dryRun = false);
+			bool dryRun = false,
+			int cacheSizeMB = 0);
 	/**
 	 * @brief Runs a global bundle adjustment over the optimized graph.
 	 *

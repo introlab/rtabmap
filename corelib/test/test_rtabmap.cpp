@@ -667,6 +667,82 @@ TEST_F(RtabmapFixture, PreviousMapOptimizedPosesUsedAsInitialGuess)
 	}
 }
 
+TEST(RtabmapTest, OptimizedPosesUsedAsInitialGuessWithoutPreviousMaps)
+{
+	// Single session: when the graph to optimize is not exactly the current
+	// optimized graph (here because of a landmark), the nodes already optimized
+	// keep their optimized poses as initial guess, instead of poses recomputed
+	// from the links (here from an odometry with a large yaw drift, which the
+	// loop closure corrected). A new observation agreeing with the optimized
+	// graph then doesn't change its shape, even with one optimization iteration.
+	int optimizerStrategy = -1;
+	if(Optimizer::isAvailable(Optimizer::kTypeG2O)) optimizerStrategy = Optimizer::kTypeG2O;
+	else if(Optimizer::isAvailable(Optimizer::kTypeGTSAM)) optimizerStrategy = Optimizer::kTypeGTSAM;
+	if(optimizerStrategy < 0)
+	{
+		GTEST_SKIP() << "neither g2o nor GTSAM is available (landmarks are not optimized by the other optimizers)";
+	}
+	ParametersMap params = defaultRtabmapParams();
+	params[Parameters::kOptimizerStrategy()] = uNumber2Str(optimizerStrategy);
+	params[Parameters::kOptimizerLandmarksIgnored()] = "false";
+	params[Parameters::kRGBDOptimizeMaxError()] = "0";
+	params[Parameters::kOptimizerIterations()] = "100";
+	Rtabmap rtabmap;
+	rtabmap.init(params);
+	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const cv::Mat image(8, 8, CV_8UC1, cv::Scalar(128));
+	const int kLm = 7;
+	int id = 0;
+	auto process = [&](const Transform & odom, const Transform & landmarkObservation)
+	{
+		SensorData data(image);
+		data.setId(++id);
+		if(!landmarkObservation.isNull())
+		{
+			Landmarks landmarks;
+			landmarks.emplace(kLm, Landmark(kLm, 0.1f, landmarkObservation, cv::Mat::eye(6, 6, CV_64FC1) * 0.01));
+			data.setLandmarks(landmarks);
+		}
+		return rtabmap.process(data, odom, cov);
+	};
+
+	// A square loop with odometry turning 110 deg instead of 90 deg, closed by
+	// a user link, the landmark seen from its first node.
+	Transform odom(0.01f, 0, 0, 0, 0, 0);
+	const Transform step(1.0f, 0, 0, 0, 0, 110.0f*float(M_PI)/180.0f);
+	const Transform observation(0.5f, 0, 0, 0, 0, 0);
+	std::vector<int> ids;
+	for(int i=0; i<5; ++i)
+	{
+		ASSERT_TRUE(process(odom, i==0?observation:Transform()));
+		ids.push_back(rtabmap.getLastLocationId());
+		odom = odom * step;
+	}
+	ASSERT_TRUE(rtabmap.addLink(Link(ids.back(), ids.front(), Link::kUserClosure, Transform::getIdentity(), cv::Mat::eye(6, 6, CV_64FC1) * 100.0)));
+	const std::map<int, Transform> optimized = rtabmap.getLocalOptimizedPoses();
+	ASSERT_EQ(1u, optimized.count(-kLm));
+
+	// A new node sees the landmark where the optimized graph has it, with one
+	// optimization iteration.
+	ParametersMap oneIteration;
+	oneIteration[Parameters::kOptimizerIterations()] = "1";
+	rtabmap.parseParameters(oneIteration);
+	const Transform newPose = optimized.at(ids.back()) * step; // where the optimized graph puts the new node
+	ASSERT_TRUE(process(odom, newPose.inverse() * optimized.at(-kLm)));
+
+	// Shape of the loop unchanged: same relative poses between its nodes.
+	const std::map<int, Transform> & poses = rtabmap.getLocalOptimizedPoses();
+	for(size_t i=1; i<ids.size(); ++i)
+	{
+		SCOPED_TRACE(uFormat("nodes %d->%d", ids[0], ids[i]));
+		ASSERT_EQ(1u, poses.count(ids[i]));
+		const Transform before = optimized.at(ids[0]).inverse() * optimized.at(ids[i]);
+		const Transform after = poses.at(ids[0]).inverse() * poses.at(ids[i]);
+		EXPECT_LT((before.inverse() * after).getNorm(), 0.01f) << "before=" << before.prettyPrint() << " after=" << after.prettyPrint();
+	}
+	rtabmap.close(false);
+}
+
 TEST_F(RtabmapFixture, OptimizedPosesOfAllPreviousMapsUsedAsInitialGuess)
 {
 	// Sessions 1 and 2 are disjoint, then session 3 is connected to session 1, and
@@ -3922,6 +3998,30 @@ TEST(RtabmapTest, DetectMoreLoopClosuresInParallelFindsSameLoopClosures)
 		EXPECT_EQ(expected, loopClosuresOf(rtabmap, (int)path.size()));
 		EXPECT_EQ(path.size(), rtabmap.getLocalOptimizedPoses().size());
 		rtabmap.close(false);
+	}
+}
+
+TEST(RtabmapTest, DetectMoreLoopClosuresWithNodeCacheFindsSameLoopClosures)
+{
+	// Same corridor as above: the cache of loaded nodes must not change the
+	// results (with nodes shared between the candidates and the threads).
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,23}, {2,0,22}, {1,0,21}, {0,0,20}};
+	const std::set<std::pair<int, int> > expected = {{1,9}, {2,8}, {3,7}, {4,6}};
+	for(int threads : {1, 4})
+	{
+		for(int cacheSizeMB : {0, 10})
+		{
+			SCOPED_TRACE(uFormat("threads=%d cacheSizeMB=%d", threads, cacheSizeMB));
+			Rtabmap rtabmap;
+			rtabmap.init(detectMoreLoopClosuresParams());
+			processPath(rtabmap, path);
+			// Large radius: each node is in several candidates
+			EXPECT_EQ(4, rtabmap.detectMoreLoopClosures(3.0f, M_PI, 2, true, false, 0, 0.0f, -1, 0, 0, false, threads, false, cacheSizeMB));
+			EXPECT_EQ(expected, loopClosuresOf(rtabmap, (int)path.size()));
+			rtabmap.close(false);
+		}
 	}
 }
 

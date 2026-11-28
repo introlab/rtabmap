@@ -67,6 +67,9 @@ void showUsage()
 			"                  parallel (default 1, 0 = number of cores). Candidates of a batch\n"
 			"                  are validated against the same graph, then all together.\n"
 			"    --dry         Detect loop closures without saving them in the database.\n"
+			"    --cache_size # Size (MB) of the cache of loaded nodes, so that a node in many\n"
+			"                  candidates is not loaded again from the database (default 1024,\n"
+			"                  0 to disable).\n"
 			"\n%s", Parameters::showUsage());
 	exit(1);
 }
@@ -122,6 +125,7 @@ int main(int argc, char * argv[])
 	int toNodeId = 0;
 	int threads = 1;
 	bool dryRun = false;
+	int cacheSizeMB = 1024;
 	for(int i=1; i<argc-1; ++i)
 	{
 		if(std::strcmp(argv[i], "--help") == 0)
@@ -232,6 +236,18 @@ int main(int argc, char * argv[])
 		{
 			dryRun = true;
 		}
+		else if(std::strcmp(argv[i], "--cache_size") == 0)
+		{
+			++i;
+			if(i<argc-1)
+			{
+				cacheSizeMB = uStr2Int(argv[i]);
+			}
+			else
+			{
+				showUsage();
+			}
+		}
 		else if(std::strcmp(argv[i], "--to_id") == 0)
 		{
 			++i;
@@ -281,6 +297,7 @@ int main(int argc, char * argv[])
 		printf("Node ID range = [%d,%d] (0=unbounded)\n", fromNodeId, toNodeId);
 	}
 	printf("Threads = %d%s\n", threads, threads<=0?" (number of cores)":"");
+	printf("Node cache size = %d MB\n", cacheSizeMB);
 	if(dryRun)
 	{
 		printf("Dry run: loop closures won't be saved in the database\n");
@@ -346,7 +363,7 @@ int main(int argc, char * argv[])
 
 	printf("Detecting...\n");
 	// On interruption (ctrl-c), keep the loop closures found so far
-	int detected = rtabmap.detectMoreLoopClosures(clusterRadiusMax, clusterAngle, iterations, intraSession, interSession, &progress, clusterRadiusMin, fromToMapId, fromNodeId, toNodeId, true, threads, dryRun);
+	int detected = rtabmap.detectMoreLoopClosures(clusterRadiusMax, clusterAngle, iterations, intraSession, interSession, &progress, clusterRadiusMin, fromToMapId, fromNodeId, toNodeId, true, threads, dryRun, cacheSizeMB);
 	bool interrupted = !g_loopForever;
 	if(detected < 0)
 	{
