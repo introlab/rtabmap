@@ -72,6 +72,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <stdlib.h>
 #include <set>
+#include <algorithm>
 #include <list>
 #include <memory>
 #ifdef _OPENMP
@@ -6697,7 +6698,8 @@ int Rtabmap::detectMoreLoopClosures(
 			int rootId,
 			const std::vector<Link> & newLinks,
 			std::map<int, Transform> & optimizedPoses,
-			std::multimap<int, Link> & linksOut) -> std::string
+			std::multimap<int, Link> & linksOut,
+			int * iterationsDone = 0) -> std::string
 	{
 		std::multimap<int, Link> linksIn = links;
 		for(size_t k=0; k<newLinks.size(); ++k)
@@ -6709,7 +6711,20 @@ int Rtabmap::detectMoreLoopClosures(
 		linksOut.clear();
 		optimizer->getConnectedGraph(rootId, poses, linksIn, optimizedPoses, linksOut);
 		UASSERT(optimizedPoses.find(rootId) != optimizedPoses.end());
-		optimizedPoses = optimizer->optimize(rootId, optimizedPoses, linksOut);
+		// getConnectedGraph() recomputes the poses by chaining the links from
+		// the root. Start instead from the current optimized graph, so that
+		// the optimization only has to absorb the new links: it converges in
+		// a few iterations and doesn't fall in a local minimum that the
+		// chained poses could lead to on large graphs.
+		for(std::map<int, Transform>::iterator iter=optimizedPoses.begin(); iter!=optimizedPoses.end(); ++iter)
+		{
+			std::map<int, Transform>::const_iterator jter = poses.find(iter->first);
+			if(jter != poses.end())
+			{
+				iter->second = jter->second;
+			}
+		}
+		optimizedPoses = optimizer->optimize(rootId, optimizedPoses, linksOut, 0, 0, iterationsDone);
 		if(optimizedPoses.empty())
 		{
 			return "graph optimization has failed!";
@@ -6790,9 +6805,12 @@ int Rtabmap::detectMoreLoopClosures(
 		Link link;
 		std::map<int, Transform> optimizedPoses;
 		std::string rejection;
+		std::vector<bool> coversUnverified; // which unverified loop closures were in the validated graph
 		bool processed = false;
+		double loadingTime = 0.0;
 		double registrationTime = 0.0;
 		double optimizationTime = 0.0;
+		int optimizationIterations = 0;
 	};
 
 	bool canceled = false;
@@ -6883,7 +6901,14 @@ int Rtabmap::detectMoreLoopClosures(
 		}
 
 		// Candidates in clusters order
-		std::list<Candidate> pending;
+		// Only the ids, as there can be a lot of candidates
+		struct PendingCandidate
+		{
+			int from;
+			int to;
+			int clusterIndex;
+		};
+		std::list<PendingCandidate> pending;
 		{
 			int i=0;
 			std::set<std::pair<int, int> > added;
@@ -6910,16 +6935,89 @@ int Rtabmap::detectMoreLoopClosures(
 					if(!alreadyChecked)
 					{
 						added.insert(std::make_pair(from, to));
-						pending.push_back(Candidate());
-						pending.back().from = from;
-						pending.back().to = to;
-						pending.back().clusterIndex = i;
+						PendingCandidate candidate = {from, to, i};
+						pending.push_back(candidate);
 					}
 				}
 			}
 		}
 
 		std::set<int> addedLinks; // only one loop closure per node per iteration
+		// Loop closures added to the graph that passed their validation, but
+		// not yet validated together with the others of their batch.
+		std::vector<Candidate> unverified;
+
+		// Add the loop closure to the results. Return false if the detection
+		// is canceled and the loop closures should not be kept.
+		auto confirm = [&](const Candidate & c) -> bool
+		{
+			loopClosuresAdded.push_back(c.link);
+			std::string msg = uFormat("Iteration %d/%d: Added loop closure %d->%d! (%d/%d, registration=%fs, optimization=%fs, %d iterations)",
+					n+1, iterations, c.from, c.to, c.clusterIndex+1, (int)clusters.size(), c.registrationTime, c.optimizationTime, c.optimizationIterations);
+			UINFO("%s", msg.c_str());
+			if(processState && !canceled && !processState->callback(msg))
+			{
+				if(!keepLoopClosuresOnCancel)
+				{
+					return false;
+				}
+				// keep the other loop closures, they are already validated
+				canceled = true;
+			}
+			return true;
+		};
+
+		// Remove an unverified loop closure from the graph
+		auto removeLink = [&](const Candidate & c)
+		{
+			for(std::multimap<int, Link>::iterator iter=links.lower_bound(c.from); iter!=links.end() && iter->first == c.from; ++iter)
+			{
+				if(iter->second.to() == c.to && iter->second.type() == Link::kUserClosure)
+				{
+					links.erase(iter);
+					break;
+				}
+			}
+			addedLinks.erase(c.from);
+			addedLinks.erase(c.to);
+		};
+
+		// Validate together loop closures already in the graph. Loop
+		// closures not in the same connected graph are optimized separately.
+		// Single-threaded: used only when needed.
+		auto jointValidation = [&](const std::vector<Candidate*> & toCheck, std::string & rejection) -> bool
+		{
+			std::map<int, Transform> jointPoses;
+			std::list<Candidate*> remaining(toCheck.begin(), toCheck.end());
+			UTimer timer;
+			while(!remaining.empty() && rejection.empty())
+			{
+				std::map<int, Transform> optimizedPoses;
+				std::multimap<int, Link> linksOut;
+				rejection = validateLinks(_graphOptimizer, remaining.front()->rootId, std::vector<Link>(), optimizedPoses, linksOut);
+				uInsert(jointPoses, optimizedPoses);
+				size_t remainingBefore = remaining.size();
+				for(std::list<Candidate*>::iterator iter=remaining.begin(); iter!=remaining.end();)
+				{
+					if(graph::findLink(linksOut, (*iter)->from, (*iter)->to) != linksOut.end())
+					{
+						iter = remaining.erase(iter);
+					}
+					else
+					{
+						++iter;
+					}
+				}
+				UASSERT(remaining.size() < remainingBefore);
+			}
+			UINFO("Joint validation of %d loop closures: %s (%fs)", (int)toCheck.size(), rejection.empty()?"accepted":"rejected", timer.ticks());
+			if(rejection.empty())
+			{
+				uInsert(poses, jointPoses);
+			}
+			return rejection.empty();
+		};
+
 		const int totalCandidates = (int)pending.size();
 		int nextProgress = 10; // report progress at each 10% of the candidates
 		UINFO("Iteration %d/%d: %d loop closure candidates to check (%d clusters).", n+1, iterations, totalCandidates, (int)clusters.size());
@@ -6935,224 +7033,378 @@ int Rtabmap::detectMoreLoopClosures(
 				break;
 			}
 
-			// Select up to "threads" independent candidates (no node in
-			// common, nor with the loop closures already added in this iteration).
-			std::vector<Candidate> batch;
+			// Each thread picks the next candidate independent of the others
+			// in progress (no node in common, nor with the loop closures already
+			// added in this iteration), registers it and, if the registration
+			// succeeded, validates it against the graph of the beginning of the
+			// batch. A candidate whose registration failed doesn't change the
+			// graph, so its thread picks another one. The batch ends when
+			// "threads" candidates have been validated or when no more
+			// candidates can be picked.
+			std::list<Candidate> batch; // stable references
 			std::set<int> batchNodes;
-			for(std::list<Candidate>::iterator iter=pending.begin(); iter!=pending.end() && (int)batch.size() < threads;)
-			{
-				if(addedLinks.find(iter->from) != addedLinks.end() ||
-				   addedLinks.find(iter->to) != addedLinks.end())
-				{
-					iter = pending.erase(iter);
-					continue;
-				}
-				if(batchNodes.find(iter->from) != batchNodes.end() ||
-				   batchNodes.find(iter->to) != batchNodes.end())
-				{
-					// depends on a candidate of this batch, keep it for a next batch
-					++iter;
-					continue;
-				}
-				// Reverify if in the bounds with the current optimized graph
-				Transform delta = poses.at(iter->from).inverse() * poses.at(iter->to);
-				if(delta.getNorm() < clusterRadiusMax &&
-				   delta.getNorm() >= clusterRadiusMin)
-				{
-					batchNodes.insert(iter->from);
-					batchNodes.insert(iter->to);
-					batch.push_back(*iter);
-				}
-				iter = pending.erase(iter);
-			}
-			if(batch.empty())
-			{
-				continue;
-			}
-
-			// Load the nodes (database access, not done in parallel)
+			int inProgress = 0; // picked, not registered yet
+			int validating = 0; // registered, validating or validated
+			// Picking is done one at a time. If registration is not thread-safe,
+			// loading and registration are done under the same lock.
+			UMutex pickMutex;
+			double batchLoadingTime = 0.0;
 			UTimer batchTimer;
-			for(size_t k=0; k<batch.size(); ++k)
+
+			// Called with pickMutex locked: pick the next candidate and reserve its
+			// nodes. Return 0 if no more candidates can be picked.
+			auto pickNext = [&]() -> Candidate *
 			{
-				Candidate & c = batch[k];
-				checkedLoopClosures.insert(std::make_pair(c.from, c.to));
-				c.fromS = getSignatureCopy(c.from, false, true, false, false, true, false);
-				c.toS = getSignatureCopy(c.to, false, true, false, false, true, false);
-				UASSERT(c.fromS.getWeight()>=0);
-				UASSERT(c.toS.getWeight()>=0);
-				if(visualFeaturesRequired &&
-				   (c.fromS.getWordsKpts().empty() || c.fromS.getWordsDescriptors().empty() ||
-				    c.toS.getWordsKpts().empty() || c.toS.getWordsDescriptors().empty()))
+				while(inProgress + validating < threads &&
+					  !(processState && processState->isCanceled()))
 				{
-					UDEBUG("Skipping %d->%d, nodes without features (features are not re-extracted)", c.from, c.to);
-					c.processed = true;
-					continue;
-				}
-				if(scanRequired &&
-				   (c.fromS.sensorData().laserScanCompressed().isEmpty() ||
-				    c.toS.sensorData().laserScanCompressed().isEmpty()))
-				{
-					UDEBUG("Skipping %d->%d, nodes without scan (required by %s=%d)", c.from, c.to, Parameters::kRegStrategy().c_str(), regStrategy);
-					c.processed = true;
-					continue;
-				}
-				if(_proximityBySpace)
-				{
-					c.guess = poses.at(c.from).inverse() * poses.at(c.to);
-				}
-				// use first node of the map containing from
-				c.rootId = c.from;
-				for(std::map<int, Transform>::iterator ster=posesToCheckLoopClosures.begin(); ster!=posesToCheckLoopClosures.end(); ++ster)
-				{
-					if(uValue(mapIds, ster->first, 0) == c.fromS.mapId())
+					std::list<PendingCandidate>::iterator iter=pending.begin();
+					for(; iter!=pending.end(); ++iter)
 					{
-						c.rootId = ster->first;
+						if(addedLinks.find(iter->from) != addedLinks.end() ||
+						   addedLinks.find(iter->to) != addedLinks.end())
+						{
+							break; // will be removed below
+						}
+						if(batchNodes.find(iter->from) == batchNodes.end() &&
+						   batchNodes.find(iter->to) == batchNodes.end())
+						{
+							break; // independent of the candidates in progress
+						}
+						// else depends on a candidate in progress, keep it for later
+					}
+					if(iter == pending.end())
+					{
+						return 0;
+					}
+					PendingCandidate candidate = *iter;
+					pending.erase(iter);
+					if(addedLinks.find(candidate.from) != addedLinks.end() ||
+					   addedLinks.find(candidate.to) != addedLinks.end())
+					{
+						continue; // only one loop closure per node per iteration
+					}
+					// Reverify if in the bounds with the current optimized graph
+					Transform delta = poses.at(candidate.from).inverse() * poses.at(candidate.to);
+					if(delta.getNorm() >= clusterRadiusMax ||
+					   delta.getNorm() < clusterRadiusMin)
+					{
+						continue;
+					}
+
+					checkedLoopClosures.insert(std::make_pair(candidate.from, candidate.to));
+					batch.push_back(Candidate());
+					Candidate & c = batch.back();
+					c.from = candidate.from;
+					c.to = candidate.to;
+					c.clusterIndex = candidate.clusterIndex;
+					batchNodes.insert(c.from);
+					batchNodes.insert(c.to);
+					++inProgress;
+					return &c;
+				}
+				return 0;
+			};
+
+#ifdef _OPENMP
+			#pragma omp parallel num_threads(threads)
+#endif
+			{
+				int k = 0; // one optimizer per thread
+#ifdef _OPENMP
+				k = omp_get_thread_num();
+#endif
+				UASSERT(k < (int)optimizers.size());
+				while(true)
+				{
+					Candidate * c = 0;
+					{
+						UScopeMutex lock(pickMutex);
+						c = pickNext();
+					}
+					if(c == 0)
+					{
 						break;
 					}
-				}
-			}
 
-			double batchLoadingTime = batchTimer.ticks();
+					// Load the nodes. Memory is only read here (and the database
+					// driver serializes its own accesses), so it is done in
+					// parallel, unless registration is not thread-safe.
+					UTimer timer;
+					if(parallelRegistration)
+					{
+						c->fromS = getSignatureCopy(c->from, false, true, false, false, true, false);
+						c->toS = getSignatureCopy(c->to, false, true, false, false, true, false);
+					}
+					else
+					{
+						UScopeMutex lock(pickMutex);
+						c->fromS = getSignatureCopy(c->from, false, true, false, false, true, false);
+						c->toS = getSignatureCopy(c->to, false, true, false, false, true, false);
+					}
+					c->loadingTime = timer.ticks();
+					UASSERT(c->fromS.getWeight()>=0);
+					UASSERT(c->toS.getWeight()>=0);
+					bool skip = false;
+					if(visualFeaturesRequired &&
+					   (c->fromS.getWordsKpts().empty() || c->fromS.getWordsDescriptors().empty() ||
+						c->toS.getWordsKpts().empty() || c->toS.getWordsDescriptors().empty()))
+					{
+						UDEBUG("Skipping %d->%d, nodes without features (features are not re-extracted)", c->from, c->to);
+						skip = true;
+					}
+					else if(scanRequired &&
+					   (c->fromS.sensorData().laserScanCompressed().isEmpty() ||
+						c->toS.sensorData().laserScanCompressed().isEmpty()))
+					{
+						UDEBUG("Skipping %d->%d, nodes without scan (required by %s=%d)", c->from, c->to, Parameters::kRegStrategy().c_str(), regStrategy);
+						skip = true;
+					}
+					if(skip)
+					{
+						c->fromS = Signature();
+						c->toS = Signature();
+						UScopeMutex lock(pickMutex);
+						batchNodes.erase(c->from);
+						batchNodes.erase(c->to);
+						--inProgress;
+						c->processed = true;
+						continue;
+					}
+					if(_proximityBySpace)
+					{
+						c->guess = poses.at(c->from).inverse() * poses.at(c->to);
+					}
+					// use first node of the map containing from
+					c->rootId = c->from;
+					for(std::map<int, Transform>::iterator ster=posesToCheckLoopClosures.begin(); ster!=posesToCheckLoopClosures.end(); ++ster)
+					{
+						if(uValue(mapIds, ster->first, 0) == c->fromS.mapId())
+						{
+							c->rootId = ster->first;
+							break;
+						}
+					}
 
-			// Register and validate each candidate against the graph of
-			// the beginning of the batch (one optimizer per candidate).
-			UMutex registrationMutex;
-#ifdef _OPENMP
-			#pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
-#endif
-			for(int k=0; k<(int)batch.size(); ++k)
-			{
-				Candidate & c = batch[k];
-				if(c.processed || (processState && processState->isCanceled()))
-				{
-					continue;
-				}
-				UTimer timer;
-				if(parallelRegistration)
-				{
-					c.t = _memory->computeTransform(c.fromS, c.toS, c.guess, &c.info);
-				}
-				else
-				{
-					UScopeMutex lock(registrationMutex);
-					c.t = _memory->computeTransform(c.fromS, c.toS, c.guess, &c.info);
-				}
-				c.registrationTime = timer.ticks();
-				if(!c.t.isNull())
-				{
-					c.link = Link(c.from, c.to, Link::kUserClosure, c.t, getInformation(c.info.covariance));
+					if(parallelRegistration)
+					{
+						c->t = _memory->computeTransform(c->fromS, c->toS, c->guess, &c->info);
+					}
+					else
+					{
+						UScopeMutex lock(pickMutex);
+						c->t = _memory->computeTransform(c->fromS, c->toS, c->guess, &c->info);
+					}
+					c->registrationTime = timer.ticks();
+					// The nodes are not needed anymore: free them now, as a batch
+					// can contain many candidates if their registration fails.
+					c->fromS = Signature();
+					c->toS = Signature();
+					if(c->t.isNull())
+					{
+						// doesn't change the graph, free its nodes for the next candidates
+						UScopeMutex lock(pickMutex);
+						batchNodes.erase(c->from);
+						batchNodes.erase(c->to);
+						--inProgress;
+						c->processed = true;
+						continue;
+					}
+					{
+						UScopeMutex lock(pickMutex);
+						--inProgress;
+						++validating;
+					}
+					c->link = Link(c->from, c->to, Link::kUserClosure, c->t, getInformation(c->info.covariance));
 					std::multimap<int, Link> linksOut;
-					c.rejection = validateLinks(optimizers[k], c.rootId, std::vector<Link>(1, c.link), c.optimizedPoses, linksOut);
-					UASSERT(graph::findLink(linksOut, c.from, c.to) != linksOut.end());
-					c.optimizationTime = timer.ticks();
+					c->rejection = validateLinks(optimizers[k], c->rootId, std::vector<Link>(1, c->link), c->optimizedPoses, linksOut, &c->optimizationIterations);
+					UASSERT(graph::findLink(linksOut, c->from, c->to) != linksOut.end());
+					// unverified loop closures that were in the validated graph
+					c->coversUnverified.resize(unverified.size());
+					for(size_t i=0; i<unverified.size(); ++i)
+					{
+						c->coversUnverified[i] = graph::findLink(linksOut, unverified[i].from, unverified[i].to) != linksOut.end();
+					}
+					c->optimizationTime = timer.ticks();
+					c->processed = true;
 				}
-				c.processed = true;
 			}
 
 			double batchProcessingTime = batchTimer.ticks();
+			for(std::list<Candidate>::iterator iter=batch.begin(); iter!=batch.end(); ++iter)
+			{
+				batchLoadingTime += iter->loadingTime;
+			}
 			if(processState && processState->isCanceled() && !keepLoopClosuresOnCancel)
 			{
 				return -1;
 			}
 
-			std::vector<Candidate*> accepted;
-			for(size_t k=0; k<batch.size(); ++k)
+			std::vector<Candidate*> passed;
+			std::vector<Candidate*> failed;
+			for(std::list<Candidate>::iterator iter=batch.begin(); iter!=batch.end(); ++iter)
 			{
-				Candidate & c = batch[k];
-				if(!c.processed || c.t.isNull())
+				Candidate & c = *iter;
+				if(c.processed && !c.t.isNull())
 				{
-					continue;
-				}
-				if(!c.rejection.empty())
-				{
-					UWARN("Rejecting edge %d->%d because %s (registration=%fs, optimization=%fs)",
-							c.from, c.to, c.rejection.c_str(), c.registrationTime, c.optimizationTime);
-				}
-				else
-				{
-					accepted.push_back(&c);
+					if(c.rejection.empty())
+					{
+						passed.push_back(&c);
+					}
+					else
+					{
+						failed.push_back(&c);
+					}
 				}
 			}
 
-			// The loop closures were validated independently, validate
-			// them together. If the graph is rejected, we cannot know
-			// which combination is wrong, so all of them are rejected.
-			if(accepted.size() == 1)
+			// A validation that passed with unverified loop closures in its
+			// graph proves that they are valid together.
+			std::vector<bool> verified(unverified.size(), false);
+			for(size_t k=0; k<passed.size(); ++k)
 			{
-				uInsert(poses, accepted[0]->optimizedPoses);
-			}
-			else if(accepted.size() > 1)
-			{
-				std::vector<Link> newLinks;
-				for(size_t k=0; k<accepted.size(); ++k)
+				for(size_t i=0; i<unverified.size(); ++i)
 				{
-					newLinks.push_back(accepted[k]->link);
+					verified[i] = verified[i] || passed[k]->coversUnverified[i];
 				}
-				std::map<int, Transform> batchPoses;
+			}
+
+			// A validation that failed with unverified loop closures in its
+			// graph is ambiguous: the candidate may be wrong, or the unverified
+			// loop closures together. Validate them together to know.
+			std::vector<Candidate*> ambiguous;
+			std::vector<Candidate*> recheck;
+			{
+				std::vector<bool> isAmbiguous(unverified.size(), false);
+				for(size_t k=0; k<failed.size(); ++k)
+				{
+					bool coversUnverified = false;
+					for(size_t i=0; i<unverified.size(); ++i)
+					{
+						if(failed[k]->coversUnverified[i] && !verified[i])
+						{
+							isAmbiguous[i] = true;
+							coversUnverified = true;
+						}
+					}
+					if(coversUnverified)
+					{
+						recheck.push_back(failed[k]);
+					}
+				}
+				for(size_t i=0; i<unverified.size(); ++i)
+				{
+					if(isAmbiguous[i])
+					{
+						ambiguous.push_back(&unverified[i]);
+					}
+				}
+			}
+			std::set<std::pair<int, int> > rejectedUnverified;
+			if(!ambiguous.empty())
+			{
 				std::string rejection;
-				// Loop closures not in the same connected graph are optimized separately
-				std::list<Candidate*> remaining(accepted.begin(), accepted.end());
-				UTimer timer;
-				while(!remaining.empty() && rejection.empty())
+				if(jointValidation(ambiguous, rejection))
 				{
-					std::map<int, Transform> optimizedPoses;
-					std::multimap<int, Link> linksOut;
-					rejection = validateLinks(_graphOptimizer, remaining.front()->rootId, newLinks, optimizedPoses, linksOut);
-					uInsert(batchPoses, optimizedPoses);
-					size_t remainingBefore = remaining.size();
-					for(std::list<Candidate*>::iterator iter=remaining.begin(); iter!=remaining.end();)
+					// the failed candidates are wrong
+					for(size_t k=0; k<ambiguous.size(); ++k)
 					{
-						if(graph::findLink(linksOut, (*iter)->from, (*iter)->to) != linksOut.end())
-						{
-							iter = remaining.erase(iter);
-						}
-						else
-						{
-							++iter;
-						}
+						verified[ambiguous[k] - &unverified[0]] = true;
 					}
-					UASSERT(remaining.size() < remainingBefore);
-				}
-				if(rejection.empty())
-				{
-					uInsert(poses, batchPoses);
+					recheck.clear();
 				}
 				else
 				{
+					// We cannot know which combination is wrong, so all of them are rejected
 					std::string ids;
-					for(size_t k=0; k<accepted.size(); ++k)
+					for(size_t k=0; k<ambiguous.size(); ++k)
 					{
-						ids += uFormat("%s%d->%d", k>0?", ":"", accepted[k]->from, accepted[k]->to);
+						ids += uFormat("%s%d->%d", k>0?", ":"", ambiguous[k]->from, ambiguous[k]->to);
+						removeLink(*ambiguous[k]);
+						rejectedUnverified.insert(std::make_pair(ambiguous[k]->from, ambiguous[k]->to));
 					}
-					UWARN("Rejecting %d loop closures of the batch (%s), valid individually but not together: %s (optimization=%fs)",
-							(int)accepted.size(), ids.c_str(), rejection.c_str(), timer.ticks());
-					accepted.clear();
+					UWARN("Rejecting %d loop closures (%s), valid individually but not together: %s",
+							(int)ambiguous.size(), ids.c_str(), rejection.c_str());
 				}
 			}
 
-			UINFO("Batch of %d candidates: loading=%fs, registration+optimization=%fs, joint optimization=%fs, accepted=%d",
-					(int)batch.size(), batchLoadingTime, batchProcessingTime, batchTimer.ticks(), (int)accepted.size());
-
-			for(size_t k=0; k<accepted.size(); ++k)
+			for(size_t k=0; k<failed.size(); ++k)
 			{
-				const Candidate & c = *accepted[k];
+				const Candidate & c = *failed[k];
+				if(std::find(recheck.begin(), recheck.end(), failed[k]) == recheck.end())
+				{
+					UWARN("Rejecting edge %d->%d because %s (registration=%fs, optimization=%fs, %d iterations)",
+							c.from, c.to, c.rejection.c_str(), c.registrationTime, c.optimizationTime, c.optimizationIterations);
+				}
+			}
+			// The failed candidates that were validated with the rejected
+			// loop closures are checked again without them.
+			for(std::vector<Candidate*>::reverse_iterator iter=recheck.rbegin(); iter!=recheck.rend(); ++iter)
+			{
+				Candidate c = **iter;
+				UINFO("Edge %d->%d will be checked again without the rejected loop closures.", c.from, c.to);
+				for(std::multimap<int, int>::iterator jter = checkedLoopClosures.lower_bound(c.from);
+					jter!=checkedLoopClosures.end() && jter->first == c.from;
+					++jter)
+				{
+					if(jter->second == c.to)
+					{
+						checkedLoopClosures.erase(jter);
+						break;
+					}
+				}
+				PendingCandidate reset = {c.from, c.to, c.clusterIndex};
+				pending.push_front(reset);
+			}
+
+			// Confirm the verified loop closures, remove them and the rejected
+			// ones from the unverified list.
+			bool abort = false;
+			{
+				std::vector<Candidate> stillUnverified;
+				for(size_t i=0; i<unverified.size(); ++i)
+				{
+					if(verified[i])
+					{
+						abort = abort || !confirm(unverified[i]);
+					}
+					else if(rejectedUnverified.find(std::make_pair(unverified[i].from, unverified[i].to)) == rejectedUnverified.end())
+					{
+						stillUnverified.push_back(unverified[i]);
+					}
+				}
+				unverified = stillUnverified;
+			}
+
+			// Add the loop closures that passed in this batch. A single one is
+			// already verified by its own validation (with all the other loop
+			// closures in its graph). Multiple ones have not been validated
+			// together yet: they will be with the next validations including
+			// them, or explicitly if needed.
+			for(size_t k=0; k<passed.size(); ++k)
+			{
+				Candidate & c = *passed[k];
 				addedLinks.insert(c.from);
 				addedLinks.insert(c.to);
 				links.insert(std::make_pair(c.from, c.link));
-				loopClosuresAdded.push_back(c.link);
-				std::string msg = uFormat("Iteration %d/%d: Added loop closure %d->%d! (%d/%d, registration=%fs, optimization=%fs)",
-						n+1, iterations, c.from, c.to, c.clusterIndex+1, (int)clusters.size(), c.registrationTime, c.optimizationTime);
-				UINFO("%s", msg.c_str());
-				if(processState && !canceled && !processState->callback(msg))
+				uInsert(poses, c.optimizedPoses);
+				if(passed.size() == 1)
 				{
-					if(!keepLoopClosuresOnCancel)
-					{
-						return -1;
-					}
-					// keep the other loop closures of this batch, they are already validated
-					canceled = true;
+					abort = abort || !confirm(c);
+				}
+				else
+				{
+					unverified.push_back(c);
+					unverified.back().optimizedPoses.clear(); // free memory
 				}
 			}
+			if(abort)
+			{
+				return -1;
+			}
+
+			UINFO("Batch of %d candidates (%d validated): loading=%fs, loading+registration+validation=%fs, joint optimization=%fs, passed=%d, unverified=%d, rechecked=%d",
+					(int)batch.size(), validating, batchLoadingTime, batchProcessingTime, batchTimer.ticks(), (int)passed.size(), (int)unverified.size(), (int)recheck.size());
 
 			int progress = totalCandidates>0?(100*(totalCandidates - (int)pending.size()))/totalCandidates:100;
 			if(progress >= nextProgress && !batch.empty())
@@ -7172,6 +7424,39 @@ int Rtabmap::detectMoreLoopClosures(
 					canceled = true;
 				}
 			}
+		}
+
+		// Validate together the loop closures not verified yet
+		if(!unverified.empty())
+		{
+			std::vector<Candidate*> toCheck;
+			for(size_t i=0; i<unverified.size(); ++i)
+			{
+				toCheck.push_back(&unverified[i]);
+			}
+			std::string rejection;
+			if(jointValidation(toCheck, rejection))
+			{
+				for(size_t i=0; i<unverified.size(); ++i)
+				{
+					if(!confirm(unverified[i]))
+					{
+						return -1;
+					}
+				}
+			}
+			else
+			{
+				std::string ids;
+				for(size_t i=0; i<unverified.size(); ++i)
+				{
+					ids += uFormat("%s%d->%d", i>0?", ":"", unverified[i].from, unverified[i].to);
+					removeLink(unverified[i]);
+				}
+				UWARN("Rejecting %d loop closures (%s), valid individually but not together: %s",
+						(int)unverified.size(), ids.c_str(), rejection.c_str());
+			}
+			unverified.clear();
 		}
 
 		if(processState && !canceled)

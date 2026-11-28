@@ -3997,6 +3997,144 @@ TEST(RtabmapTest, DetectMoreLoopClosuresInParallelRejectsBatchInvalidTogether)
 	}
 }
 
+TEST(RtabmapTest, DetectMoreLoopClosuresInParallelRechecksCandidatesRejectedBecauseOfUnverifiedOnes)
+{
+	// Same drift as above: (1,9) and (2,8) are valid individually but not
+	// together. (4,6) agrees with odometry, it is valid alone or with only one
+	// of them.
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,23}, {2,0,26}, {1,0,21}, {0,0.4f,20}};
+	ParametersMap params = detectMoreLoopClosuresParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "1";
+
+	// Sequentially: (1,9) accepted, (2,8) rejected with (1,9), (4,6) accepted.
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processPath(rtabmap, path);
+		EXPECT_EQ(2, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1));
+		EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {4,6}}), loopClosuresOf(rtabmap, (int)path.size()));
+		rtabmap.close(false);
+	}
+	// With 2 threads: (1,9) and (2,8) pass in the same batch and are not
+	// verified together yet. (4,6) is validated with both of them in the graph
+	// and fails. That is ambiguous, so (1,9) and (2,8) are validated together,
+	// are rejected, and (4,6) is checked again without them.
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processPath(rtabmap, path);
+		EXPECT_EQ(1, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 2));
+		EXPECT_EQ((std::set<std::pair<int, int> >{{4,6}}), loopClosuresOf(rtabmap, (int)path.size()));
+		rtabmap.close(false);
+	}
+}
+
+TEST(RtabmapTest, DetectMoreLoopClosuresInParallelReplacesFailedRegistrationsInTheBatch)
+{
+	// Candidates in order: (1,9) fails registration (different features),
+	// (2,8) and (3,7) are valid individually but not together (odometry drift
+	// on N7->N8 only), (4,6) fails registration.
+	const std::vector<PathNode> path = {
+		{-1,0,27}, {0,0,20}, {1,0,21}, {2,0,22}, {3,0,23},
+		{2,0,24}, {1,0,21}, {0,0.4f,20}, {-1,0.4f,29}};
+	ParametersMap params = detectMoreLoopClosuresParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "1";
+
+	// Sequentially: (2,8) accepted, then (3,7) rejected with (2,8) in the graph.
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processPath(rtabmap, path);
+		EXPECT_EQ(1, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1));
+		EXPECT_EQ((std::set<std::pair<int, int> >{{2,8}}), loopClosuresOf(rtabmap, (int)path.size()));
+		rtabmap.close(false);
+	}
+	// With 2 threads: the thread whose registration of (1,9) failed picks
+	// (3,7) in the same batch as (2,8), instead of leaving it for the next
+	// batch. Both are then validated against the same graph, pass, and are
+	// rejected together.
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params);
+		processPath(rtabmap, path);
+		EXPECT_EQ(0, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 2));
+		EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
+		rtabmap.close(false);
+	}
+}
+
+namespace {
+// Keep the progress messages
+class MessagesState : public ProgressState
+{
+public:
+	bool callback(const std::string & msg) const override
+	{
+		messages.push_back(msg);
+		return true;
+	}
+	mutable std::vector<std::string> messages;
+};
+} // namespace
+
+TEST(RtabmapTest, DetectMoreLoopClosuresValidatesFromTheCurrentOptimizedGraph)
+{
+	// Out and back in a corridor, with the odometry of the return drifting by
+	// 90 deg in yaw. Once (1,9) and (3,7) are added, the optimized graph
+	// corrects the drift, but poses recomputed by chaining the links (odometry
+	// first) still have it. Starting the validation of (2,8) from the current
+	// optimized graph, the optimization only has to absorb that link, which
+	// agrees with it: it converges in a few iterations instead of having to
+	// correct the drift again.
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24}};
+	const float drift = 90.0f * float(M_PI) / 180.0f;
+	const Transform turn(4.0f, 0, 0, 0, 0, drift); // rotation around N5
+	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	ParametersMap params = detectMoreLoopClosuresParams();
+	params[Parameters::kOptimizerIterations()] = "100";
+	params[Parameters::kOptimizerEpsilon()] = "0.00001";
+	Rtabmap rtabmap;
+	rtabmap.init(params);
+	processPath(rtabmap, path);
+	// Return trip (N6..N9 back to x=3..0) seen by a drifting odometry
+	const int slots[4] = {25, 22, 21, 20}; // N7 revisits N3
+	for(int i=0; i<4; ++i)
+	{
+		const Transform odom = turn * Transform(-(float)(i+1), 0, 0, 0, 0, 0);
+		ASSERT_TRUE(rtabmap.process(makeFeaturesData(6+i, slots[i]), odom, cov));
+	}
+	ASSERT_EQ(rtabmap.getLoopClosureId(), 0);
+
+	// Add (1,9), then (3,7)
+	ASSERT_EQ(1, rtabmap.detectMoreLoopClosures(8.0f, M_PI, 1, true, false, 0, 0.0f, -1, 1, 1));
+	ASSERT_TRUE(hasLoopClosureBetween(rtabmap, 1, 9) || hasLoopClosureBetween(rtabmap, 9, 1));
+	ASSERT_EQ(1, rtabmap.detectMoreLoopClosures(8.0f, M_PI, 1, true, false, 0, 0.0f, -1, 3, 3));
+	ASSERT_TRUE(hasLoopClosureBetween(rtabmap, 3, 7) || hasLoopClosureBetween(rtabmap, 7, 3));
+
+	// Then (2,8)
+	MessagesState state;
+	EXPECT_EQ(1, rtabmap.detectMoreLoopClosures(8.0f, M_PI, 1, true, false, &state, 0.0f, -1, 2, 2));
+	EXPECT_TRUE(hasLoopClosureBetween(rtabmap, 2, 8) || hasLoopClosureBetween(rtabmap, 8, 2));
+	int iterations = -1;
+	for(const std::string & msg : state.messages)
+	{
+		size_t pos = msg.find("Added loop closure 2->8!");
+		if(pos != std::string::npos)
+		{
+			size_t end = msg.find(" iterations)");
+			size_t start = msg.rfind(' ', end-1);
+			ASSERT_NE(std::string::npos, end) << msg;
+			iterations = atoi(msg.substr(start+1, end-start-1).c_str());
+		}
+	}
+	ASSERT_GT(iterations, 0) << "\"Added loop closure 2->8!\" message not found";
+	EXPECT_LE(iterations, 4);
+	rtabmap.close(false);
+}
+
 TEST(RtabmapTest, DetectMoreLoopClosuresDryRunDoesNotAddLoopClosures)
 {
 	const std::string dbPath = uniqueDbPath();

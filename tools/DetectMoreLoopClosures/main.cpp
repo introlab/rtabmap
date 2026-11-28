@@ -256,6 +256,7 @@ int main(int argc, char * argv[])
 	inputParams.insert(ParametersPair(Parameters::kMemLoadVisualLocalFeaturesOnInit(), "false")); // don't need features already loaded in RAM
 	inputParams.insert(ParametersPair(Parameters::kMemIncrementalMemory(), "true")); // should be incremental to update links
 	inputParams.insert(ParametersPair(Parameters::kRGBDLoopClosureReextractFeatures(), "false")); // use features of the nodes, needed to register in parallel
+	inputParams.insert(ParametersPair(Parameters::kMemInitWMWithAllNodes(), "true")); // so that the saved optimized graph (all nodes) is used as initial guess
 
 	std::string dbPath = argv[argc-1];
 	if(!UFile::exists(dbPath))
