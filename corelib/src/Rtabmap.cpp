@@ -6920,6 +6920,9 @@ int Rtabmap::detectMoreLoopClosures(
 		}
 
 		std::set<int> addedLinks; // only one loop closure per node per iteration
+		const int totalCandidates = (int)pending.size();
+		int nextProgress = 10; // report progress at each 10% of the candidates
+		UINFO("Iteration %d/%d: %d loop closure candidates to check (%d clusters).", n+1, iterations, totalCandidates, (int)clusters.size());
 		while(!pending.empty() && !canceled)
 		{
 			if(processState && processState->isCanceled())
@@ -7147,6 +7150,25 @@ int Rtabmap::detectMoreLoopClosures(
 						return -1;
 					}
 					// keep the other loop closures of this batch, they are already validated
+					canceled = true;
+				}
+			}
+
+			int progress = totalCandidates>0?(100*(totalCandidates - (int)pending.size()))/totalCandidates:100;
+			if(progress >= nextProgress && !batch.empty())
+			{
+				nextProgress = (progress/10+1)*10;
+				const Candidate & last = batch.back();
+				std::string msg = uFormat("Iteration %d/%d: %d%% done (%d/%d candidates), current cluster %d->%d (%d/%d), %d loop closures found so far.",
+						n+1, iterations, progress, totalCandidates - (int)pending.size(), totalCandidates,
+						last.from, last.to, last.clusterIndex+1, (int)clusters.size(), (int)loopClosuresAdded.size());
+				UINFO("%s", msg.c_str());
+				if(processState && !canceled && !processState->callback(msg))
+				{
+					if(!keepLoopClosuresOnCancel)
+					{
+						return -1;
+					}
 					canceled = true;
 				}
 			}
