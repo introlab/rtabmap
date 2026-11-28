@@ -6572,7 +6572,8 @@ int Rtabmap::detectMoreLoopClosures(
 		bool keepLoopClosuresOnCancel,
 		int threads,
 		bool dryRun,
-		int cacheSizeMB)
+		int cacheSizeMB,
+		std::list<Link> * loopClosures)
 {
 	UDEBUG("");
 	UASSERT(iterations>0);
@@ -6694,74 +6695,6 @@ int Rtabmap::detectMoreLoopClosures(
 	// Optimize "poses" with "links" and "newLinks" from rootId and check the graph errors.
 	// Return an empty string if accepted, otherwise the reason of the rejection.
 	// "poses" and "links" are not modified, so it can be called in parallel.
-	// Check the errors of an optimized graph. Return an empty string if
-	// accepted, otherwise the reason of the rejection.
-	auto checkGraphErrors = [&](
-			const Optimizer * optimizer,
-			const std::map<int, Transform> & optimizedPoses,
-			const std::multimap<int, Link> & linksOut) -> std::string
-	{
-		graph::MaxGraphErrors maxGraphErrors = graph::computeMaxGraphErrors(optimizedPoses, linksOut);
-		if(maxGraphErrors.linearLink.isValid())
-		{
-			UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
-			if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
-			{
-				return uFormat("graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
-							"\"%s\" is %f.",
-							maxGraphErrors.linear,
-							maxGraphErrors.linearLink.from(),
-							maxGraphErrors.linearLink.to(),
-							maxGraphErrors.linearRatio,
-							sqrt(maxGraphErrors.linearLink.transVariance()),
-							Parameters::kRGBDOptimizeMaxError().c_str(),
-							_optimizationMaxError);
-			}
-			else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !optimizer->isRobust())
-			{
-				UERROR("Huge optimization error detected!"
-						"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-						"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-						maxGraphErrors.linearRatio,
-						maxGraphErrors.linearLink.from(),
-						maxGraphErrors.linearLink.to(),
-						maxGraphErrors.linearLink.type(),
-						maxGraphErrors.linear,
-						sqrt(maxGraphErrors.linearLink.transVariance()),
-						Parameters::kRGBDOptimizeMaxError().c_str());
-			}
-		}
-		else if(maxGraphErrors.angularLink.isValid())
-		{
-			UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
-			if(_optimizationMaxError > 0.0f && maxGraphErrors.angularRatio > _optimizationMaxError)
-			{
-				return uFormat("graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
-							"\"%s\" is %f m.",
-							maxGraphErrors.angular*180.0f/M_PI,
-							maxGraphErrors.angularLink.from(),
-							maxGraphErrors.angularLink.to(),
-							maxGraphErrors.angularRatio,
-							sqrt(maxGraphErrors.angularLink.rotVariance()),
-							Parameters::kRGBDOptimizeMaxError().c_str(),
-							_optimizationMaxError);
-			}
-			else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !optimizer->isRobust())
-			{
-				UERROR("Huge optimization error detected!"
-						"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-						"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-						maxGraphErrors.angularRatio,
-						maxGraphErrors.angularLink.from(),
-						maxGraphErrors.angularLink.to(),
-						maxGraphErrors.angularLink.type(),
-						maxGraphErrors.angular*180.0f/CV_PI,
-						sqrt(maxGraphErrors.angularLink.rotVariance()),
-						Parameters::kRGBDOptimizeMaxError().c_str());
-			}
-		}
-		return "";
-	};
 
 	auto validateLinks = [&](
 			Optimizer * optimizer,
@@ -7584,57 +7517,161 @@ int Rtabmap::detectMoreLoopClosures(
 	if(dryRun)
 	{
 		UINFO("Dry run: the %d loop closures are not added to the map.", (int)loopClosuresAdded.size());
+		if(loopClosures)
+		{
+			*loopClosures = loopClosuresAdded;
+		}
 		return (int)loopClosuresAdded.size();
+	}
+
+	if(loopClosures)
+	{
+		*loopClosures = loopClosuresAdded;
 	}
 
 	if(loopClosuresAdded.size())
 	{
-		for(std::list<Link>::iterator iter=loopClosuresAdded.begin(); iter!=loopClosuresAdded.end(); ++iter)
-		{
-			_memory->addLink(*iter, true);
-		}
-		// Update optimized poses. The new links may connect to the local graph
-		// nodes in WM that were not (e.g., linked to it only through nodes in
-		// LTM), so recompute the local graph (nodes in WM connected to the last
-		// node) like after a detected loop closure, using the global optimization
-		// above as guess.
-		const Signature * lastSignature = _memory->getLastWorkingSignature(true);
-		if(lastSignature)
-		{
-			std::map<int, Transform> localPoses = poses;
-			std::multimap<int, Link> localLinks;
-			cv::Mat covariance;
-			this->optimizeCurrentMap(lastSignature->id(), false, localPoses, covariance, &localLinks);
-			// Make sure the optimization didn't converge to a wrong solution
-			// (e.g., a local minimum), as this graph is the one saved.
-			std::string rejection = localPoses.empty()?"":checkGraphErrors(_graphOptimizer, localPoses, localLinks);
-			if(localPoses.empty())
-			{
-				UERROR("Optimization of the local graph failed! Keeping the previous one.");
-			}
-			else if(!rejection.empty())
-			{
-				UERROR("Optimization of the local graph with the new loop closures: %s Keeping the previous "
-					   "optimized graph (the loop closures are added, but not in the optimized graph until "
-					   "the next optimization).", rejection.c_str());
-			}
-			else
-			{
-				_optimizedPoses = localPoses;
-				updatePreviousMapsOptimizedPoses();
-				if(_memory->isIncremental() && !_optimizeFromGraphEnd)
-				{
-					_mapCorrection = _optimizedPoses.rbegin()->second * _memory->getSignature(_optimizedPoses.rbegin()->first)->getPose().inverse();
-				}
-			}
-		}
-		std::map<int, Transform> tmp;
-		// Update also the links if some have been added in WM
-		_memory->getMetricConstraints(uKeysSet(_optimizedPoses), tmp, _constraints, false);
-		// This will force rtabmap_ros to regenerate the global occupancy grid if there was one
-		_memory->save2DMap(cv::Mat(), 0, 0, 0);
+		// Use the global optimization above as guess
+		addLoopClosuresToMap(loopClosuresAdded, poses);
 	}
 	return (int)loopClosuresAdded.size();
+}
+
+std::string Rtabmap::checkGraphErrors(
+		const Optimizer * optimizer,
+		const std::map<int, Transform> & optimizedPoses,
+		const std::multimap<int, Link> & linksOut) const
+{
+	graph::MaxGraphErrors maxGraphErrors = graph::computeMaxGraphErrors(optimizedPoses, linksOut);
+	if(maxGraphErrors.linearLink.isValid())
+	{
+		UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
+		if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
+		{
+			return uFormat("graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
+						"\"%s\" is %f.",
+						maxGraphErrors.linear,
+						maxGraphErrors.linearLink.from(),
+						maxGraphErrors.linearLink.to(),
+						maxGraphErrors.linearRatio,
+						sqrt(maxGraphErrors.linearLink.transVariance()),
+						Parameters::kRGBDOptimizeMaxError().c_str(),
+						_optimizationMaxError);
+		}
+		else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !optimizer->isRobust())
+		{
+			UERROR("Huge optimization error detected!"
+					"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
+					"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
+					maxGraphErrors.linearRatio,
+					maxGraphErrors.linearLink.from(),
+					maxGraphErrors.linearLink.to(),
+					maxGraphErrors.linearLink.type(),
+					maxGraphErrors.linear,
+					sqrt(maxGraphErrors.linearLink.transVariance()),
+					Parameters::kRGBDOptimizeMaxError().c_str());
+		}
+	}
+	else if(maxGraphErrors.angularLink.isValid())
+	{
+		UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
+		if(_optimizationMaxError > 0.0f && maxGraphErrors.angularRatio > _optimizationMaxError)
+		{
+			return uFormat("graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
+						"\"%s\" is %f m.",
+						maxGraphErrors.angular*180.0f/M_PI,
+						maxGraphErrors.angularLink.from(),
+						maxGraphErrors.angularLink.to(),
+						maxGraphErrors.angularRatio,
+						sqrt(maxGraphErrors.angularLink.rotVariance()),
+						Parameters::kRGBDOptimizeMaxError().c_str(),
+						_optimizationMaxError);
+		}
+		else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !optimizer->isRobust())
+		{
+			UERROR("Huge optimization error detected!"
+					"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
+					"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
+					maxGraphErrors.angularRatio,
+					maxGraphErrors.angularLink.from(),
+					maxGraphErrors.angularLink.to(),
+					maxGraphErrors.angularLink.type(),
+					maxGraphErrors.angular*180.0f/CV_PI,
+					sqrt(maxGraphErrors.angularLink.rotVariance()),
+					Parameters::kRGBDOptimizeMaxError().c_str());
+		}
+	}
+	return "";
+}
+
+int Rtabmap::addLoopClosures(const std::list<Link> & loopClosures)
+{
+	if(!_rgbdSlamMode || !_memory || !_memory->isIncremental())
+	{
+		UERROR("Loop closures can be added only in RGB-D SLAM mapping mode.");
+		return -1;
+	}
+	if(loopClosures.empty())
+	{
+		return 0;
+	}
+	return addLoopClosuresToMap(loopClosures, _optimizedPoses);
+}
+
+int Rtabmap::addLoopClosuresToMap(const std::list<Link> & loopClosures, const std::map<int, Transform> & guessPoses)
+{
+	int added = 0;
+	for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end(); ++iter)
+	{
+		if(_memory->addLink(*iter, true))
+		{
+			++added;
+		}
+		else
+		{
+			UERROR("Failed to add loop closure %d->%d.", iter->from(), iter->to());
+		}
+	}
+	// Update optimized poses. The new links may connect to the local graph
+	// nodes in WM that were not (e.g., linked to it only through nodes in
+	// LTM), so recompute the local graph (nodes in WM connected to the last
+	// node) like after a detected loop closure.
+	const Signature * lastSignature = _memory->getLastWorkingSignature(true);
+	if(lastSignature)
+	{
+		std::map<int, Transform> localPoses = guessPoses;
+		std::multimap<int, Link> localLinks;
+		cv::Mat covariance;
+		this->optimizeCurrentMap(lastSignature->id(), false, localPoses, covariance, &localLinks);
+		// Make sure the optimization didn't converge to a wrong solution
+		// (e.g., a local minimum), as this graph is the one saved.
+		std::string rejection = localPoses.empty()?"":checkGraphErrors(_graphOptimizer, localPoses, localLinks);
+		if(localPoses.empty())
+		{
+			UERROR("Optimization of the local graph failed! Keeping the previous one.");
+		}
+		else if(!rejection.empty())
+		{
+			UERROR("Optimization of the local graph with the new loop closures: %s Keeping the previous "
+				   "optimized graph (the loop closures are added, but not in the optimized graph until "
+				   "the next optimization).", rejection.c_str());
+		}
+		else
+		{
+			_optimizedPoses = localPoses;
+			updatePreviousMapsOptimizedPoses();
+			if(_memory->isIncremental() && !_optimizeFromGraphEnd)
+			{
+				_mapCorrection = _optimizedPoses.rbegin()->second * _memory->getSignature(_optimizedPoses.rbegin()->first)->getPose().inverse();
+			}
+		}
+	}
+	std::map<int, Transform> tmp;
+	// Update also the links if some have been added in WM
+	_memory->getMetricConstraints(uKeysSet(_optimizedPoses), tmp, _constraints, false);
+	// This will force rtabmap_ros to regenerate the global occupancy grid if there was one
+	_memory->save2DMap(cv::Mat(), 0, 0, 0);
+	return added;
 }
 
 bool Rtabmap::globalBundleAdjustment(

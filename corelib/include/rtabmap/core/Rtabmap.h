@@ -678,6 +678,8 @@ public:
 	 * @param cacheSizeMB Size (MB) of a cache of the nodes loaded for registration, which are
 	 *        then not loaded again from the database for the next candidates they are in
 	 *        (the least recently used are removed when it is full). 0 disables the cache.
+	 * @param loopClosures Optional output: the loop closures detected (added to the map, unless
+	 *        @p dryRun). With @p dryRun, they can be added later with @ref addLoopClosures().
 	 * @return Number of loop closures added (detected if @p dryRun), or -1 on error
 	 *         (e.g. not in RGB-D mode, no optimizer iterations) or on cancellation
 	 *         (unless @p keepLoopClosuresOnCancel is true).
@@ -696,7 +698,22 @@ public:
 			bool keepLoopClosuresOnCancel = false,
 			int threads = 1,
 			bool dryRun = false,
-			int cacheSizeMB = 0);
+			int cacheSizeMB = 0,
+			std::list<Link> * loopClosures = 0);
+	/**
+	 * @brief Adds loop closures to the map, e.g., the ones detected by
+	 *        @ref detectMoreLoopClosures() with dryRun=true.
+	 *
+	 * The links are added to @ref Memory (and to the database for the nodes not
+	 * in working memory), then the local graph is optimized once with them. If
+	 * that optimization fails or its errors are over @ref Parameters::kRGBDOptimizeMaxError(),
+	 * the previous optimized graph is kept (the links are still added). The saved
+	 * global occupancy grid is cleared, as the graph changed.
+	 *
+	 * @param loopClosures The links to add.
+	 * @return The number of links added, or -1 if not in RGB-D SLAM mapping mode.
+	 */
+	int addLoopClosures(const std::list<Link> & loopClosures);
 	/**
 	 * @brief Runs a global bundle adjustment over the optimized graph.
 	 *
@@ -938,6 +955,14 @@ public:
 	void adjustLikelihood(std::map<int, float> & likelihood) const;
 
 private:
+	// Check the errors of an optimized graph (RGBD/OptimizeMaxError). Return an
+	// empty string if accepted, otherwise the reason of the rejection.
+	std::string checkGraphErrors(
+			const Optimizer * optimizer,
+			const std::map<int, Transform> & optimizedPoses,
+			const std::multimap<int, Link> & links) const;
+	// Add loop closures to memory and update the local optimized graph
+	int addLoopClosuresToMap(const std::list<Link> & loopClosures, const std::map<int, Transform> & guessPoses);
 	void setInitialGuessFromPreviousMaps(
 			int fromId,
 			const std::map<int, Transform> & guessPoses,

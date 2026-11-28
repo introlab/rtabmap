@@ -44,6 +44,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <pcl/surface/poisson.h>
 #include <stdio.h>
 #include <signal.h>
+#include <iostream>
+#include <list>
 
 using namespace rtabmap;
 
@@ -59,15 +61,16 @@ void showUsage()
 			"    --intra       Add only intra-session loop closures.\n"
 			"    --inter       Add only inter-session loop closures.\n"
 			"    --session #   Add loop closures only from/to that map session ID (use -1 for last session).\n"
-			"    --from_id #   Add loop closures only from/to nodes with ID >= this one (default 0: no lower bound).\n"
-			"    --to_id #     Add loop closures only from/to nodes with ID <= this one (default 0: no upper bound).\n"
-			"                  With both, at least one node of each loop closure is in [from_id,to_id].\n"
-			"                  Ctrl-C saves the loop closures found so far: use --from_id to resume.\n"
+			"    --from-id #   Add loop closures only from/to nodes with ID >= this one (default 0: no lower bound).\n"
+			"    --to-id #     Add loop closures only from/to nodes with ID <= this one (default 0: no upper bound).\n"
+			"                  With both, at least one node of each loop closure is in [from-id,to-id].\n"
+			"                  Ctrl-C saves the loop closures found so far: use --from-id to resume.\n"
 			"    --threads #   Number of loop closure candidates registered and validated in\n"
 			"                  parallel (default 1, 0 = number of cores). Candidates of a batch\n"
 			"                  are validated against the same graph, then all together.\n"
-			"    --dry         Detect loop closures without saving them in the database.\n"
-			"    --cache_size # Size (MB) of the cache of loaded nodes, so that a node in many\n"
+			"    -n, --dry-run Detect loop closures without saving them in the database, then\n"
+			"                  (at the end or on Ctrl-C) ask whether to save them (default no).\n"
+			"    --cache-size # Size (MB) of the cache of loaded nodes, so that a node in many\n"
 			"                  candidates is not loaded again from the database (default 1024,\n"
 			"                  0 to disable).\n"
 			"\n%s", Parameters::showUsage());
@@ -208,7 +211,7 @@ int main(int argc, char * argv[])
 				showUsage();
 			}
 		}
-		else if(std::strcmp(argv[i], "--from_id") == 0)
+		else if(std::strcmp(argv[i], "--from-id") == 0)
 		{
 			++i;
 			if(i<argc-1)
@@ -232,11 +235,11 @@ int main(int argc, char * argv[])
 				showUsage();
 			}
 		}
-		else if(std::strcmp(argv[i], "--dry") == 0)
+		else if(std::strcmp(argv[i], "--dry-run") == 0 || std::strcmp(argv[i], "-n") == 0)
 		{
 			dryRun = true;
 		}
-		else if(std::strcmp(argv[i], "--cache_size") == 0)
+		else if(std::strcmp(argv[i], "--cache-size") == 0)
 		{
 			++i;
 			if(i<argc-1)
@@ -248,7 +251,7 @@ int main(int argc, char * argv[])
 				showUsage();
 			}
 		}
-		else if(std::strcmp(argv[i], "--to_id") == 0)
+		else if(std::strcmp(argv[i], "--to-id") == 0)
 		{
 			++i;
 			if(i<argc-1)
@@ -263,7 +266,7 @@ int main(int argc, char * argv[])
 	}
 	if(fromNodeId < 0 || toNodeId < 0 || (fromNodeId > 0 && toNodeId > 0 && fromNodeId > toNodeId))
 	{
-		printf("Invalid node ID range: --from_id %d --to_id %d\n", fromNodeId, toNodeId);
+		printf("Invalid node ID range: --from-id %d --to-id %d\n", fromNodeId, toNodeId);
 		showUsage();
 	}
 	ParametersMap inputParams = Parameters::parseArguments(argc,  argv);
@@ -300,7 +303,7 @@ int main(int argc, char * argv[])
 	printf("Node cache size = %d MB\n", cacheSizeMB);
 	if(dryRun)
 	{
-		printf("Dry run: loop closures won't be saved in the database\n");
+		printf("Dry run: loop closures won't be saved in the database, unless confirmed at the end\n");
 	}
 
 	if(!intraSession && !interSession)
@@ -362,22 +365,41 @@ int main(int argc, char * argv[])
 	}
 
 	printf("Detecting...\n");
-	// On interruption (ctrl-c), keep the loop closures found so far
-	int detected = rtabmap.detectMoreLoopClosures(clusterRadiusMax, clusterAngle, iterations, intraSession, interSession, &progress, clusterRadiusMin, fromToMapId, fromNodeId, toNodeId, true, threads, dryRun, cacheSizeMB);
+	// On interruption (ctrl-c), keep the loop closures found so far.
+	// With --dry-run, detect without adding them, they are added only if confirmed.
+	std::list<Link> loopClosures;
+	int detected = rtabmap.detectMoreLoopClosures(clusterRadiusMax, clusterAngle, iterations, intraSession, interSession, &progress, clusterRadiusMin, fromToMapId, fromNodeId, toNodeId, true, threads, dryRun, cacheSizeMB, &loopClosures);
 	bool interrupted = !g_loopForever;
+	bool saved = !dryRun && detected > 0;
 	if(detected < 0)
 	{
 		printf("Loop closure detection failed!\n");
 	}
 	else if(dryRun)
 	{
-		printf("Dry run: %s %d loop closure(s), not saved.\n", interrupted?"detection interrupted after finding":"found", detected);
+		printf("Dry run: %s %d loop closure(s).\n", interrupted?"detection interrupted after finding":"found", detected);
+		if(detected > 0)
+		{
+			printf("Save them in the database? [y/N] ");
+			fflush(stdout);
+			std::string answer;
+			std::getline(std::cin, answer);
+			if(answer == "y" || answer == "Y" || answer == "yes")
+			{
+				printf("Adding the %d loop closure(s)...\n", detected);
+				saved = rtabmap.addLoopClosures(loopClosures) > 0;
+			}
+			else
+			{
+				printf("Not saved.\n");
+			}
+		}
 	}
 	else if(interrupted)
 	{
 		printf("Detection interrupted. Saving the %d loop closure(s) found so far...\n", detected);
 	}
-	if(!dryRun && detected > 0 && haveOptimizedMap)
+	if(saved && haveOptimizedMap)
 	{
 		printf("The database has a global occupancy grid, regenerating one with new optimized graph!\n");
 		LocalGridCache cache;
@@ -408,7 +430,7 @@ int main(int argc, char * argv[])
 	// Restore original parameters before saving back the database
 	rtabmap.parseParameters(originalParameters);
 
-	rtabmap.close(!dryRun && detected>0);
+	rtabmap.close(saved);
 
 	// A negative count is a failure, and an interrupted detection is not complete
 	// (even if the loop closures found so far are saved).

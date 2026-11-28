@@ -4235,6 +4235,46 @@ TEST(RtabmapTest, DetectMoreLoopClosuresValidatesFromTheCurrentOptimizedGraph)
 	rtabmap.close(false);
 }
 
+TEST(RtabmapTest, DetectMoreLoopClosuresDryRunThenAddLoopClosures)
+{
+	// The loop closures returned by a dry run can be added afterwards, giving
+	// the same map as without dry run.
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,23}, {2,0,22}, {1,0,21}, {0,0,20}};
+	const std::set<std::pair<int, int> > expected = {{1,9}, {2,8}, {3,7}, {4,6}};
+
+	Rtabmap reference;
+	reference.init(detectMoreLoopClosuresParams());
+	processPath(reference, path);
+	std::list<Link> referenceLoopClosures;
+	ASSERT_EQ(4, reference.detectMoreLoopClosures(0.5f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1, false, 0, &referenceLoopClosures));
+	EXPECT_EQ(4u, referenceLoopClosures.size());
+	ASSERT_EQ(expected, loopClosuresOf(reference, (int)path.size()));
+
+	Rtabmap rtabmap;
+	rtabmap.init(detectMoreLoopClosuresParams());
+	processPath(rtabmap, path);
+	std::list<Link> loopClosures;
+	ASSERT_EQ(4, rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1, true, 0, &loopClosures));
+	ASSERT_EQ(4u, loopClosures.size());
+	EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty()) << "dry run";
+
+	EXPECT_EQ(4, rtabmap.addLoopClosures(loopClosures));
+	EXPECT_EQ(expected, loopClosuresOf(rtabmap, (int)path.size()));
+	const std::map<int, Transform> & poses = rtabmap.getLocalOptimizedPoses();
+	const std::map<int, Transform> & referencePoses = reference.getLocalOptimizedPoses();
+	ASSERT_EQ(referencePoses.size(), poses.size());
+	for(const auto & kv : referencePoses)
+	{
+		ASSERT_EQ(1u, poses.count(kv.first));
+		EXPECT_LT(kv.second.getDistance(poses.at(kv.first)), 0.01f) << "node " << kv.first;
+	}
+	EXPECT_EQ(0, rtabmap.addLoopClosures(std::list<Link>()));
+	reference.close(false);
+	rtabmap.close(false);
+}
+
 TEST(RtabmapTest, DetectMoreLoopClosuresDryRunDoesNotAddLoopClosures)
 {
 	const std::string dbPath = uniqueDbPath();
