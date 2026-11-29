@@ -185,7 +185,7 @@ int LoopClosureLocalSearch::detect(
 	for(info.iteration=0; info.iteration<info.iterations && !canceled_; ++info.iteration)
 	{
 		const int n = info.iteration;
-		UINFO("Looking for more loop closures, clustering poses... (iteration=%d/%d, radius=%f m angle=%f rad)",
+		UINFO("Iteration %d/%d: clustering poses... (radius=%f m angle=%f rad)",
 				n+1, info.iterations, candidateOptions_.clusterRadiusMax, candidateOptions_.clusterAngle);
 		std::multimap<int, int> clusters = findClusters();
 		if(clusters.empty())
@@ -358,7 +358,7 @@ std::multimap<int, int> LoopClosureLocalSearch::findClusters() const
 			candidateOptions_.clusterRadiusMax,
 			candidateOptions_.clusterAngle);
 
-	UINFO("Looking for more loop closures: clustering poses... found %ld clusters.", clusters.size());
+	UINFO("Clustering poses... found %ld clusters.", clusters.size());
 
 	if(candidateOptions_.toFromMapId >=0)
 	{
@@ -374,7 +374,7 @@ std::multimap<int, int> LoopClosureLocalSearch::findClusters() const
 				++iter;
 			}
 		}
-		UINFO("Looking for more loop closures: filtered %ld/%ld clusters for map session %d.", clustersBefore-clusters.size(), clustersBefore, candidateOptions_.toFromMapId);
+		UINFO("Filtered %ld/%ld clusters for map session %d (%ld left).", clustersBefore-clusters.size(), clustersBefore, candidateOptions_.toFromMapId, clusters.size());
 		if(clusters.empty())
 		{
 			UERROR("No clusters belong to mapId %d, aborting.", candidateOptions_.toFromMapId);
@@ -399,7 +399,7 @@ std::multimap<int, int> LoopClosureLocalSearch::findClusters() const
 				++iter;
 			}
 		}
-		UINFO("Looking for more loop closures: filtered %ld/%ld clusters outside node range [%d,%d].", clustersBefore-clusters.size(), clustersBefore, candidateOptions_.fromNodeId, candidateOptions_.toNodeId);
+		UINFO("Filtered %ld/%ld clusters outside node range [%d,%d] (%ld left).", clustersBefore-clusters.size(), clustersBefore, candidateOptions_.fromNodeId, candidateOptions_.toNodeId, clusters.size());
 		if(clusters.empty())
 		{
 			UWARN("No clusters with nodes in range [%d,%d] (0=unbounded), aborting.", candidateOptions_.fromNodeId, candidateOptions_.toNodeId);
@@ -407,8 +407,30 @@ std::multimap<int, int> LoopClosureLocalSearch::findClusters() const
 		}
 	}
 
+	if(!candidateOptions_.intraSession || !candidateOptions_.interSession)
+	{
+		// Before the custom filter, which can be costly
+		size_t clustersBefore = clusters.size();
+		for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!=clusters.end();)
+		{
+			bool sameSession = uValue(mapIds_, iter->first, 0) == uValue(mapIds_, iter->second, 0);
+			if((sameSession && !candidateOptions_.intraSession) || (!sameSession && !candidateOptions_.interSession))
+			{
+				iter = clusters.erase(iter);
+			}
+			else
+			{
+				++iter;
+			}
+		}
+		UINFO("Filtered %ld/%ld clusters for %s-session loop closures only (%ld left).",
+			clustersBefore-clusters.size(), clustersBefore, candidateOptions_.intraSession?"intra":"inter", clusters.size());
+	}
+
 	if(customCandidateFilterCallback_)
 	{
+		// The custom filter can be long (e.g., a graph search per cluster)
+		UINFO("Filtering %ld clusters for %s...", clusters.size(), customCandidateFilterDescription_.c_str());
 		size_t clustersBefore = clusters.size();
 		for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!=clusters.end();)
 		{
@@ -421,8 +443,8 @@ std::multimap<int, int> LoopClosureLocalSearch::findClusters() const
 				++iter;
 			}
 		}
-		UINFO("Looking for more loop closures: filtered %ld/%ld clusters for %s.",
-			clustersBefore-clusters.size(), clustersBefore, customCandidateFilterDescription_.c_str());
+		UINFO("Filtered %ld/%ld clusters for %s (%ld left).",
+			clustersBefore-clusters.size(), clustersBefore, customCandidateFilterDescription_.c_str(), clusters.size());
 	}
 
 	return clusters;
@@ -439,12 +461,7 @@ std::list<LoopClosureLocalSearch::PendingCandidate> LoopClosureLocalSearch::find
 		int from = std::min(iter->first, iter->second);
 		int to = std::max(iter->first, iter->second);
 
-		int mapIdFrom = uValue(mapIds_, from, 0);
-		int mapIdTo = uValue(mapIds_, to, 0);
-
-		if(((candidateOptions_.interSession && mapIdFrom != mapIdTo) ||
-			(candidateOptions_.intraSession && mapIdFrom == mapIdTo)) &&
-		   added.find(std::make_pair(from, to)) == added.end() &&
+		if(added.find(std::make_pair(from, to)) == added.end() &&
 		   rtabmap::graph::findLink(links_, from, to) == links_.end())
 		{
 			bool alreadyChecked = false;

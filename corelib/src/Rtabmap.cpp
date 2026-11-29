@@ -6647,10 +6647,16 @@ int Rtabmap::detectMoreLoopClosures(
 	if(_memory->getMaxStMemSize() > 1)
 	{
 		// Ignore the nodes close to each other in the graph (in the same STM)
-		search.setCustomCandidateFilterCallback([this](int from, int to) {
+		search.setCustomCandidateFilterCallback([this, &mapIds](int from, int to) {
 				if(abs(from - to) < _memory->getMaxStMemSize())
 				{
 					return false;
+				}
+				if(uValue(mapIds, from, -1) != uValue(mapIds, to, -1))
+				{
+					// Neighbor links don't connect different sessions: no path
+					// between them below, no need to compute it
+					return true;
 				}
 				// compute path to know how far we are in terms of graph length
 				std::map<int, int> ids = _memory->getNeighborsId(from, _memory->getMaxStMemSize(), -1, true, true, true);

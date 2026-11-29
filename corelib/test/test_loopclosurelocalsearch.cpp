@@ -367,3 +367,30 @@ TEST(LoopClosureLocalSearchTest, IterationsClusterThePosesOptimizedByThePrevious
 		EXPECT_EQ(kExpected, r.pairs());
 	}
 }
+
+TEST(LoopClosureLocalSearchTest, SessionOptionsAreAppliedBeforeTheCustomCandidateFilter)
+{
+	// The custom filter can be costly (e.g., a graph search per pair): it is
+	// not called with the pairs excluded by the intra/inter-session options.
+	const Scenario s = makeScenario(2); // back in another session
+	for(bool inter : {true, false})
+	{
+		SCOPED_TRACE(inter?"inter-session only":"intra-session only");
+		SearchOptions options = defaultOptions();
+		options.clusterRadiusMax = 1.5f; // with consecutive nodes, for intra-session pairs
+		options.intraSession = !inter;
+		options.interSession = inter;
+		std::set<std::pair<int, int> > filtered;
+		UMutex mutex;
+		search(s, availableOptimizers().empty()?Optimizer::kTypeTORO:availableOptimizers()[0], options, [&](int from, int to) {
+			UScopeMutex lock(mutex);
+			filtered.insert(std::make_pair(from, to));
+			return true;
+		});
+		EXPECT_FALSE(filtered.empty());
+		for(const std::pair<int, int> & pair : filtered)
+		{
+			EXPECT_EQ(inter, s.mapIds.at(pair.first) != s.mapIds.at(pair.second)) << pair.first << "->" << pair.second;
+		}
+	}
+}

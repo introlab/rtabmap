@@ -244,11 +244,12 @@ private:
 	Signature loadNode(int id);
 
 	// Cluster the poses (optimized by the previous iterations) of the nodes to
-	// check, and filter the clusters (pairs of nodes) with the options and the
-	// candidate filter. Empty if there are no clusters to check.
+	// check, and filter the clusters (pairs of nodes) with the options (session,
+	// node range, intra/inter-session), then the custom candidate filter. Empty
+	// if there are no clusters to check.
 	std::multimap<int, int> findClusters() const;
-	// The candidates of the clusters (in clusters order): between sessions
-	// requested, not already linked, nor checked.
+	// The candidates of the clusters (in clusters order): not already linked,
+	// nor checked.
 	std::list<PendingCandidate> findCandidates(const std::multimap<int, int> & clusters) const;
 	// Process a batch of candidates in parallel, then add the loop closures
 	// that passed.
