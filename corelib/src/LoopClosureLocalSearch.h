@@ -74,19 +74,17 @@ class ProgressState;
 class RTABMAP_CORE_EXPORT LoopClosureLocalSearch
 {
 public:
-	struct Options
+	// Which pairs of nodes are loop closure candidates
+	struct CandidateOptions
 	{
 		float clusterRadiusMax = 1.0f; // m
 		float clusterRadiusMin = 0.0f; // m
 		float clusterAngle = float(CV_PI/6.0); // rad
-		int iterations = 1;
 		bool intraSession = true;
 		bool interSession = true;
 		int toFromMapId = -1; // only clusters with a node of this session (-1 = all)
 		int fromNodeId = 0; // only clusters with a node in [fromNodeId,toNodeId] (0 = unbounded)
 		int toNodeId = 0;
-		int threads = 1; // 0 = all available threads
-		int cacheSizeMB = 0; // cache of the loaded nodes (0 = no cache)
 	};
 
 	// Thread safety of the callbacks: with more than one thread, the node
@@ -113,12 +111,16 @@ public:
 	 *        per thread), registration parameters (to know if registration can be
 	 *        done in parallel and the data required), RGBD/ProximityBySpace,
 	 *        RGBD/OptimizeFromGraphEnd and RGBD/OptimizeMaxError.
+	 * @param threads Number of candidates processed in parallel (0 = all available threads).
+	 * @param cacheSizeMB Size of the cache of the loaded nodes (0 = no cache).
 	 */
 	LoopClosureLocalSearch(
 			const ParametersMap & parameters,
-			const Options & options,
+			const CandidateOptions & candidateOptions,
 			const NodeLoaderCallback & nodeLoaderCallback,
-			const RegistrationCallback & registrationCallback);
+			const RegistrationCallback & registrationCallback,
+			int threads = 1,
+			int cacheSizeMB = 0);
 
 	// Optional: information matrix of the loop closures from the covariance of
 	// their registration (default: covariance.inv()).
@@ -132,6 +134,8 @@ public:
 	 * @param links The links of the graph.
 	 * @param mapIds The nodes to check (session of each one). The other nodes of
 	 *        the graph (e.g., intermediate nodes) are not checked.
+	 * @param iterations Number of passes: each one clusters the poses optimized
+	 *        with the loop closures found by the previous ones, until none are found.
 	 * @param processState Progress messages and cancellation, can be null. When
 	 *        canceled (@ref ProgressState::isCanceled() or its callback returning
 	 *        false), the loop closures detected so far are verified together and
@@ -145,6 +149,7 @@ public:
 			const std::map<int, Transform> & poses,
 			const std::multimap<int, Link> & links,
 			const std::map<int, int> & mapIds,
+			int iterations,
 			const ProgressState * processState,
 			std::list<Link> & loopClosures,
 			std::map<int, Transform> & optimizedPoses);
@@ -168,7 +173,7 @@ private:
 		Link link;
 		std::map<int, Transform> optimizedPoses;
 		std::string rejection;
-		std::vector<bool> coversUnverified; // which unverified loop closures were in the validated graph
+		std::vector<bool> unverifiedInGraph; // which unverified loop closures (unverified_) were in the validated graph
 		bool processed = false;
 		double loadingTime = 0.0;
 		double registrationTime = 0.0;
@@ -204,6 +209,15 @@ private:
 		int misses = 0;
 	};
 
+	// For the progress messages (set by detect())
+	struct ProgressInfo
+	{
+		int iteration = 0;
+		int iterations = 0;
+		int clusters = 0; // of the iteration
+		int totalCandidates = 0; // of the iteration
+	};
+
 	// A batch of candidates processed in parallel (see processBatch())
 	struct Batch
 	{
@@ -212,7 +226,6 @@ private:
 		int validating = 0; // registered, validating or validated
 		int picked = 0; // candidates picked, including the ones released
 		double loadingTime = 0.0;
-		PendingCandidate lastPicked = {0, 0, 0};
 		// Picking is done one at a time. If registration is not thread-safe,
 		// loading and registration are done under the same lock.
 		UMutex mutex;
@@ -230,13 +243,16 @@ private:
 			int * iterationsDone = 0) const;
 	Signature loadNode(int id);
 
-	// Cluster the poses (optimized by the previous iterations) and list the
-	// candidates of the iteration in pending_.
-	// Return false if there are no clusters to check.
-	bool findCandidates();
+	// Cluster the poses (optimized by the previous iterations) of the nodes to
+	// check, and filter the clusters (pairs of nodes) with the options and the
+	// candidate filter. Empty if there are no clusters to check.
+	std::multimap<int, int> findClusters() const;
+	// The candidates of the clusters (in clusters order): between sessions
+	// requested, not already linked, nor checked.
+	std::list<PendingCandidate> findCandidates(const std::multimap<int, int> & clusters) const;
 	// Process a batch of candidates in parallel, then add the loop closures
 	// that passed.
-	void processBatch();
+	void processBatch(const ProgressInfo & info);
 	// Pick the next candidate and reserve its nodes (thread-safe). Return 0 if
 	// no more candidates can be picked.
 	Candidate * pickNext(Batch & batch);
@@ -248,13 +264,13 @@ private:
 	// Sort the candidates of the batch: confirm the loop closures verified, add
 	// the ones that passed, check again the ones that may have failed because
 	// of others.
-	void resolveBatch(Batch & batch, int & passedCount, int & recheckCount);
+	void resolveBatch(const ProgressInfo & info, Batch & batch, int & passedCount, int & recheckCount);
 	// Validate together the loop closures not verified yet (end of iteration).
-	void verifyUnverified();
+	void verifyUnverified(const ProgressInfo & info);
 
 	// Add the loop closure to the results. The progress callback returning
 	// false cancels the detection.
-	void confirm(const Candidate & c);
+	void confirm(const ProgressInfo & info, const Candidate & c);
 	// Remove an unverified loop closure from the graph
 	void removeLink(const Candidate & c);
 	// Validate together loop closures already in the graph. Loop
@@ -268,7 +284,8 @@ private:
 	std::vector<Candidate*> checkOneByOne(std::vector<Candidate*> toCheck);
 
 	ParametersMap parameters_;
-	Options options_;
+	CandidateOptions candidateOptions_;
+	int cacheSizeMB_;
 	NodeLoaderCallback nodeLoaderCallback_;
 	RegistrationCallback registrationCallback_;
 	CustomInformationCallback customInformationCallback_;
@@ -296,14 +313,6 @@ private:
 	NodeCache nodeCache_;
 	bool canceled_;
 
-	// Progress messages
-	struct Progress
-	{
-		int iteration = 0;
-		int clusters = 0; // of the iteration
-		int totalCandidates = 0; // of the iteration
-		int nextProgress = 10; // report progress at each 10% of the candidates
-	} progress_;
 
 	// Iteration state
 	std::list<PendingCandidate> pending_; // in clusters order

@@ -44,11 +44,14 @@ namespace rtabmap {
 
 LoopClosureLocalSearch::LoopClosureLocalSearch(
 		const ParametersMap & parameters,
-		const Options & options,
+		const CandidateOptions & candidateOptions,
 		const NodeLoaderCallback & nodeLoaderCallback,
-		const RegistrationCallback & registrationCallback) :
+		const RegistrationCallback & registrationCallback,
+		int threads,
+		int cacheSizeMB) :
 	parameters_(parameters),
-	options_(options),
+	candidateOptions_(candidateOptions),
+	cacheSizeMB_(cacheSizeMB),
 	nodeLoaderCallback_(nodeLoaderCallback),
 	registrationCallback_(registrationCallback),
 	customInformationCallback_([](const cv::Mat & covariance) {return cv::Mat(covariance.inv());}),
@@ -67,7 +70,7 @@ LoopClosureLocalSearch::LoopClosureLocalSearch(
 	// Candidates are processed in batches of "threads" independent clusters
 	// (no node in common): each one is registered and validated in parallel
 	// against the graph as it was at the beginning of the batch.
-	threads_ = options_.threads;
+	threads_ = threads;
 #ifdef _OPENMP
 	if(threads_ <= 0)
 	{
@@ -137,11 +140,14 @@ int LoopClosureLocalSearch::detect(
 		const std::map<int, Transform> & poses,
 		const std::multimap<int, Link> & links,
 		const std::map<int, int> & mapIds,
+		int iterations,
 		const ProgressState * processState,
 		std::list<Link> & loopClosures,
 		std::map<int, Transform> & optimizedPoses)
 {
-	UASSERT(options_.iterations>0);
+	UASSERT(iterations>0);
+	ProgressInfo info;
+	info.iterations = iterations;
 
 	processState_ = processState;
 	poses_ = poses;
@@ -174,21 +180,25 @@ int LoopClosureLocalSearch::detect(
 	nodeCache_.bytes = 0;
 	nodeCache_.hits = 0;
 	nodeCache_.misses = 0;
-	nodeCache_.maxBytes = options_.cacheSizeMB>0?size_t(options_.cacheSizeMB)*1024*1024:0;
+	nodeCache_.maxBytes = cacheSizeMB_>0?size_t(cacheSizeMB_)*1024*1024:0;
 
-	for(progress_.iteration=0; progress_.iteration<options_.iterations && !canceled_; ++progress_.iteration)
+	for(info.iteration=0; info.iteration<info.iterations && !canceled_; ++info.iteration)
 	{
-		const int n = progress_.iteration;
-		if(!findCandidates())
+		const int n = info.iteration;
+		UINFO("Looking for more loop closures, clustering poses... (iteration=%d/%d, radius=%f m angle=%f rad)",
+				n+1, info.iterations, candidateOptions_.clusterRadiusMax, candidateOptions_.clusterAngle);
+		std::multimap<int, int> clusters = findClusters();
+		if(clusters.empty())
 		{
 			break;
 		}
+		info.clusters = (int)clusters.size();
+		pending_ = findCandidates(clusters);
 
 		addedLinks_.clear();
 		unverified_.clear();
-		progress_.totalCandidates = (int)pending_.size();
-		progress_.nextProgress = 10; // report progress at each 10% of the candidates
-		UINFO("Iteration %d/%d: %d loop closure candidates to check (%d clusters).", n+1, options_.iterations, progress_.totalCandidates, progress_.clusters);
+		info.totalCandidates = (int)pending_.size();
+		UINFO("Iteration %d/%d: %d loop closure candidates to check (%d clusters).", n+1, info.iterations, info.totalCandidates, info.clusters);
 		while(!pending_.empty() && !canceled_)
 		{
 			if(processState_ && processState_->isCanceled())
@@ -196,16 +206,16 @@ int LoopClosureLocalSearch::detect(
 				canceled_ = true;
 				break;
 			}
-			processBatch();
+			processBatch(info);
 		}
 
 		// Validate together the loop closures not verified yet (also when
 		// canceled, so that the loop closures returned are valid together)
-		verifyUnverified();
+		verifyUnverified(info);
 
 		if(processState_ && !canceled_)
 		{
-			std::string msg = uFormat("Iteration %d/%d: Detected %d total loop closures!", n+1, options_.iterations, (int)addedLinks_.size()/2);
+			std::string msg = uFormat("Iteration %d/%d: Detected %d total loop closures!", n+1, info.iterations, (int)addedLinks_.size()/2);
 			UINFO("%s", msg.c_str());
 			if(!processState_->callback(msg))
 			{
@@ -214,11 +224,11 @@ int LoopClosureLocalSearch::detect(
 		}
 		else if(canceled_)
 		{
-			UWARN("Iteration %d/%d: Canceled, keeping the %d loop closures detected so far.", n+1, options_.iterations, (int)loopClosuresAdded_.size());
+			UWARN("Iteration %d/%d: Canceled, keeping the %d loop closures detected so far.", n+1, info.iterations, (int)loopClosuresAdded_.size());
 		}
 		else
 		{
-			UINFO("Iteration %d/%d: Detected %d total loop closures!", n+1, options_.iterations, (int)addedLinks_.size()/2);
+			UINFO("Iteration %d/%d: Detected %d total loop closures!", n+1, info.iterations, (int)addedLinks_.size()/2);
 		}
 
 		if(addedLinks_.size() == 0)
@@ -331,12 +341,8 @@ Signature LoopClosureLocalSearch::loadNode(int id)
 	return node;
 }
 
-bool LoopClosureLocalSearch::findCandidates()
+std::multimap<int, int> LoopClosureLocalSearch::findClusters() const
 {
-	const int n = progress_.iteration;
-	UINFO("Looking for more loop closures, clustering poses... (iteration=%d/%d, radius=%f m angle=%f rad)",
-			n+1, options_.iterations, options_.clusterRadiusMax, options_.clusterAngle);
-
 	// Cluster the poses of the nodes to check, as optimized by the previous iterations
 	std::map<int, Transform> posesToCheck;
 	for(std::map<int, int>::const_iterator iter=mapIds_.begin(); iter!=mapIds_.end(); ++iter)
@@ -349,18 +355,18 @@ bool LoopClosureLocalSearch::findCandidates()
 	}
 	std::multimap<int, int> clusters = graph::radiusPosesClustering(
 			posesToCheck,
-			options_.clusterRadiusMax,
-			options_.clusterAngle);
+			candidateOptions_.clusterRadiusMax,
+			candidateOptions_.clusterAngle);
 
 	UINFO("Looking for more loop closures: clustering poses... found %ld clusters.", clusters.size());
 
-	if(options_.toFromMapId >=0)
+	if(candidateOptions_.toFromMapId >=0)
 	{
 		size_t clustersBefore = clusters.size();
 		for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!=clusters.end();)
 		{
 			int mapId = uValue(mapIds_, iter->first, 0);
-			if(mapId != options_.toFromMapId)
+			if(mapId != candidateOptions_.toFromMapId)
 			{
 				iter = clusters.erase(iter);
 			}
@@ -368,23 +374,23 @@ bool LoopClosureLocalSearch::findCandidates()
 				++iter;
 			}
 		}
-		UINFO("Looking for more loop closures: filtered %ld/%ld clusters for map session %d.", clustersBefore-clusters.size(), clustersBefore, options_.toFromMapId);
+		UINFO("Looking for more loop closures: filtered %ld/%ld clusters for map session %d.", clustersBefore-clusters.size(), clustersBefore, candidateOptions_.toFromMapId);
 		if(clusters.empty())
 		{
-			UERROR("No clusters belong to mapId %d, aborting.", options_.toFromMapId);
-			return false;
+			UERROR("No clusters belong to mapId %d, aborting.", candidateOptions_.toFromMapId);
+			return std::multimap<int, int>();
 		}
 	}
 
-	if(options_.fromNodeId > 0 || options_.toNodeId > 0)
+	if(candidateOptions_.fromNodeId > 0 || candidateOptions_.toNodeId > 0)
 	{
 		// Clusters are symmetric (a->b and b->a), so filtering on the first
 		// node keeps the pairs with at least one node in the range.
 		size_t clustersBefore = clusters.size();
 		for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!=clusters.end();)
 		{
-			if((options_.fromNodeId > 0 && iter->first < options_.fromNodeId) ||
-			   (options_.toNodeId > 0 && iter->first > options_.toNodeId))
+			if((candidateOptions_.fromNodeId > 0 && iter->first < candidateOptions_.fromNodeId) ||
+			   (candidateOptions_.toNodeId > 0 && iter->first > candidateOptions_.toNodeId))
 			{
 				iter = clusters.erase(iter);
 			}
@@ -393,11 +399,11 @@ bool LoopClosureLocalSearch::findCandidates()
 				++iter;
 			}
 		}
-		UINFO("Looking for more loop closures: filtered %ld/%ld clusters outside node range [%d,%d].", clustersBefore-clusters.size(), clustersBefore, options_.fromNodeId, options_.toNodeId);
+		UINFO("Looking for more loop closures: filtered %ld/%ld clusters outside node range [%d,%d].", clustersBefore-clusters.size(), clustersBefore, candidateOptions_.fromNodeId, candidateOptions_.toNodeId);
 		if(clusters.empty())
 		{
-			UWARN("No clusters with nodes in range [%d,%d] (0=unbounded), aborting.", options_.fromNodeId, options_.toNodeId);
-			return false;
+			UWARN("No clusters with nodes in range [%d,%d] (0=unbounded), aborting.", candidateOptions_.fromNodeId, candidateOptions_.toNodeId);
+			return std::multimap<int, int>();
 		}
 	}
 
@@ -419,11 +425,16 @@ bool LoopClosureLocalSearch::findCandidates()
 			clustersBefore-clusters.size(), clustersBefore, customCandidateFilterDescription_.c_str());
 	}
 
+	return clusters;
+}
+
+std::list<LoopClosureLocalSearch::PendingCandidate> LoopClosureLocalSearch::findCandidates(const std::multimap<int, int> & clusters) const
+{
 	// Candidates in clusters order
-	pending_.clear();
+	std::list<PendingCandidate> candidates;
 	int i=0;
 	std::set<std::pair<int, int> > added;
-	for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!= clusters.end(); ++iter, ++i)
+	for(std::multimap<int, int>::const_iterator iter=clusters.begin(); iter!= clusters.end(); ++iter, ++i)
 	{
 		int from = std::min(iter->first, iter->second);
 		int to = std::max(iter->first, iter->second);
@@ -431,13 +442,13 @@ bool LoopClosureLocalSearch::findCandidates()
 		int mapIdFrom = uValue(mapIds_, from, 0);
 		int mapIdTo = uValue(mapIds_, to, 0);
 
-		if(((options_.interSession && mapIdFrom != mapIdTo) ||
-			(options_.intraSession && mapIdFrom == mapIdTo)) &&
+		if(((candidateOptions_.interSession && mapIdFrom != mapIdTo) ||
+			(candidateOptions_.intraSession && mapIdFrom == mapIdTo)) &&
 		   added.find(std::make_pair(from, to)) == added.end() &&
 		   rtabmap::graph::findLink(links_, from, to) == links_.end())
 		{
 			bool alreadyChecked = false;
-			for(std::multimap<int, int>::iterator jter = checkedLoopClosures_.lower_bound(from);
+			for(std::multimap<int, int>::const_iterator jter = checkedLoopClosures_.lower_bound(from);
 				!alreadyChecked && jter!=checkedLoopClosures_.end() && jter->first == from;
 				++jter)
 			{
@@ -447,15 +458,14 @@ bool LoopClosureLocalSearch::findCandidates()
 			{
 				added.insert(std::make_pair(from, to));
 				PendingCandidate candidate = {from, to, i};
-				pending_.push_back(candidate);
+				candidates.push_back(candidate);
 			}
 		}
 	}
-	progress_.clusters = (int)clusters.size();
-	return true;
+	return candidates;
 }
 
-void LoopClosureLocalSearch::processBatch()
+void LoopClosureLocalSearch::processBatch(const ProgressInfo & info)
 {
 	// Each thread picks the next candidate independent of the others
 	// in progress (no node in common, nor with the loop closures already
@@ -499,25 +509,18 @@ void LoopClosureLocalSearch::processBatch()
 	}
 	int passedCount = 0;
 	int recheckCount = 0;
-	resolveBatch(batch, passedCount, recheckCount);
+	resolveBatch(info, batch, passedCount, recheckCount);
 
 	if(batch.picked > 0) // the last candidates can all be dropped when picking them (no batch)
 	{
-		UINFO("Batch of %d candidates (%d validated): loading=%fs, loading+registration+validation=%fs, joint optimization=%fs, passed=%d, unverified=%d, rechecked=%d%s",
-				batch.picked, batch.validating, batch.loadingTime, batchProcessingTime, batchTimer.ticks(), passedCount, (int)unverified_.size(), recheckCount,
+		int percent = info.totalCandidates>0?(100*(info.totalCandidates - (int)pending_.size()))/info.totalCandidates:100;
+		UINFO("Iteration %d/%d: batch of %d candidates (%d validated), %d%% done (%d/%d candidates), %d loop closures found so far: "
+				"loading=%fs, loading+registration+validation=%fs, joint optimization=%fs, passed=%d, unverified=%d, rechecked=%d%s",
+				info.iteration+1, info.iterations, batch.picked, batch.validating,
+				percent, info.totalCandidates - (int)pending_.size(), info.totalCandidates, (int)loopClosuresAdded_.size(),
+				batch.loadingTime, batchProcessingTime, batchTimer.ticks(), passedCount, (int)unverified_.size(), recheckCount,
 				nodeCache_.maxBytes>0?uFormat(", node cache: %d nodes, %d MB, hits=%d misses=%d",
 						(int)nodeCache_.nodes.size(), int(nodeCache_.bytes/(1024*1024)), nodeCache_.hits, nodeCache_.misses).c_str():"");
-	}
-
-	int progress = progress_.totalCandidates>0?(100*(progress_.totalCandidates - (int)pending_.size()))/progress_.totalCandidates:100;
-	if(progress >= progress_.nextProgress && batch.picked > 0)
-	{
-		progress_.nextProgress = (progress/10+1)*10;
-		const PendingCandidate & last = batch.lastPicked;
-		std::string msg = uFormat("Iteration %d/%d: %d%% done (%d/%d candidates), current cluster %d->%d (%d/%d), %d loop closures found so far.",
-				progress_.iteration+1, options_.iterations, progress, progress_.totalCandidates - (int)pending_.size(), progress_.totalCandidates,
-				last.from, last.to, last.clusterIndex+1, progress_.clusters, (int)loopClosuresAdded_.size());
-		UINFO("%s", msg.c_str());
 	}
 }
 
@@ -555,15 +558,14 @@ LoopClosureLocalSearch::Candidate * LoopClosureLocalSearch::pickNext(Batch & bat
 		}
 		// Reverify if in the bounds with the current optimized graph
 		Transform delta = poses_.at(candidate.from).inverse() * poses_.at(candidate.to);
-		if(delta.getNorm() >= options_.clusterRadiusMax ||
-		   delta.getNorm() < options_.clusterRadiusMin)
+		if(delta.getNorm() >= candidateOptions_.clusterRadiusMax ||
+		   delta.getNorm() < candidateOptions_.clusterRadiusMin)
 		{
 			continue;
 		}
 
 		checkedLoopClosures_.insert(std::make_pair(candidate.from, candidate.to));
 		++batch.picked;
-		batch.lastPicked = candidate;
 		batch.candidates.push_back(Candidate());
 		Candidate & c = batch.candidates.back();
 		c.from = candidate.from;
@@ -662,16 +664,16 @@ void LoopClosureLocalSearch::processCandidate(Batch & batch, Candidate & candida
 	c->rejection = validateLinks(optimizer, c->rootId, std::vector<Link>(1, c->link), c->optimizedPoses, linksOut, &c->optimizationIterations);
 	UASSERT(graph::findLink(linksOut, c->from, c->to) != linksOut.end());
 	// unverified loop closures that were in the validated graph
-	c->coversUnverified.resize(unverified_.size());
+	c->unverifiedInGraph.resize(unverified_.size());
 	for(size_t i=0; i<unverified_.size(); ++i)
 	{
-		c->coversUnverified[i] = graph::findLink(linksOut, unverified_[i].from, unverified_[i].to) != linksOut.end();
+		c->unverifiedInGraph[i] = graph::findLink(linksOut, unverified_[i].from, unverified_[i].to) != linksOut.end();
 	}
 	c->optimizationTime = timer.ticks();
 	c->processed = true;
 }
 
-void LoopClosureLocalSearch::resolveBatch(Batch & batch, int & passedCount, int & recheckCount)
+void LoopClosureLocalSearch::resolveBatch(const ProgressInfo & info, Batch & batch, int & passedCount, int & recheckCount)
 {
 	std::vector<Candidate*> passed;
 	std::vector<Candidate*> failed;
@@ -698,7 +700,7 @@ void LoopClosureLocalSearch::resolveBatch(Batch & batch, int & passedCount, int 
 	{
 		for(size_t i=0; i<unverified_.size(); ++i)
 		{
-			verified[i] = verified[i] || passed[k]->coversUnverified[i];
+			verified[i] = verified[i] || passed[k]->unverifiedInGraph[i];
 		}
 	}
 
@@ -711,16 +713,16 @@ void LoopClosureLocalSearch::resolveBatch(Batch & batch, int & passedCount, int 
 		std::vector<bool> isAmbiguous(unverified_.size(), false);
 		for(size_t k=0; k<failed.size(); ++k)
 		{
-			bool coversUnverified = false;
+			bool hasUnverifiedInGraph = false;
 			for(size_t i=0; i<unverified_.size(); ++i)
 			{
-				if(failed[k]->coversUnverified[i] && !verified[i])
+				if(failed[k]->unverifiedInGraph[i] && !verified[i])
 				{
 					isAmbiguous[i] = true;
-					coversUnverified = true;
+					hasUnverifiedInGraph = true;
 				}
 			}
-			if(coversUnverified)
+			if(hasUnverifiedInGraph)
 			{
 				recheck.push_back(failed[k]);
 			}
@@ -808,7 +810,7 @@ void LoopClosureLocalSearch::resolveBatch(Batch & batch, int & passedCount, int 
 		{
 			if(verified[i])
 			{
-				confirm(unverified_[i]);
+				confirm(info, unverified_[i]);
 			}
 			else if(rejectedUnverified.find(std::make_pair(unverified_[i].from, unverified_[i].to)) == rejectedUnverified.end())
 			{
@@ -832,7 +834,7 @@ void LoopClosureLocalSearch::resolveBatch(Batch & batch, int & passedCount, int 
 		uInsert(poses_, c.optimizedPoses);
 		if(passed.size() == 1)
 		{
-			confirm(c);
+			confirm(info, c);
 		}
 		else
 		{
@@ -844,7 +846,7 @@ void LoopClosureLocalSearch::resolveBatch(Batch & batch, int & passedCount, int 
 	recheckCount = (int)recheck.size();
 }
 
-void LoopClosureLocalSearch::verifyUnverified()
+void LoopClosureLocalSearch::verifyUnverified(const ProgressInfo & info)
 {
 	if(unverified_.empty())
 	{
@@ -860,7 +862,7 @@ void LoopClosureLocalSearch::verifyUnverified()
 	{
 		for(size_t i=0; i<unverified_.size(); ++i)
 		{
-			confirm(unverified_[i]);
+			confirm(info, unverified_[i]);
 		}
 	}
 	else
@@ -876,18 +878,18 @@ void LoopClosureLocalSearch::verifyUnverified()
 		std::vector<Candidate*> kept = checkOneByOne(toCheck);
 		for(size_t i=0; i<kept.size(); ++i)
 		{
-			confirm(*kept[i]);
+			confirm(info, *kept[i]);
 		}
 	}
 	unverified_.clear();
 }
 
-void LoopClosureLocalSearch::confirm(const Candidate & c)
+void LoopClosureLocalSearch::confirm(const ProgressInfo & info, const Candidate & c)
 {
 	loopClosuresAdded_.push_back(c.link);
-	int progress = progress_.totalCandidates>0?(100*(progress_.totalCandidates - (int)pending_.size()))/progress_.totalCandidates:100;
+	int percent = info.totalCandidates>0?(100*(info.totalCandidates - (int)pending_.size()))/info.totalCandidates:100;
 	std::string msg = uFormat("Iteration %d/%d: Added loop closure %d->%d! (cluster %d/%d, %d%% of candidates done, registration=%fs, optimization=%fs, %d iterations)",
-			progress_.iteration+1, options_.iterations, c.from, c.to, c.clusterIndex+1, progress_.clusters, progress, c.registrationTime, c.optimizationTime, c.optimizationIterations);
+			info.iteration+1, info.iterations, c.from, c.to, c.clusterIndex+1, info.clusters, percent, c.registrationTime, c.optimizationTime, c.optimizationIterations);
 	UINFO("%s", msg.c_str());
 	if(processState_ && !canceled_ && !processState_->callback(msg))
 	{

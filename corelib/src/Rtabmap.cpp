@@ -6621,18 +6621,15 @@ int Rtabmap::detectMoreLoopClosures(
 		}
 	}
 
-	LoopClosureLocalSearch::Options options;
+	LoopClosureLocalSearch::CandidateOptions options;
 	options.clusterRadiusMax = clusterRadiusMax;
 	options.clusterRadiusMin = clusterRadiusMin;
 	options.clusterAngle = clusterAngle;
-	options.iterations = iterations;
 	options.intraSession = intraSession;
 	options.interSession = interSession;
 	options.toFromMapId = toFromMapId;
 	options.fromNodeId = fromNodeId;
 	options.toNodeId = toNodeId;
-	options.threads = threads;
-	options.cacheSizeMB = cacheSizeMB;
 	LoopClosureLocalSearch search(
 			_parameters,
 			options,
@@ -6641,7 +6638,9 @@ int Rtabmap::detectMoreLoopClosures(
 			},
 			[this](Signature & from, Signature & to, const Transform & guess, RegistrationInfo * info) {
 				return _memory->computeTransform(from, to, guess, info);
-			});
+			},
+			threads,
+			cacheSizeMB);
 	search.setCustomInformationCallback([this](const cv::Mat & covariance) {
 		return getInformation(covariance);
 	});
@@ -6660,7 +6659,7 @@ int Rtabmap::detectMoreLoopClosures(
 			uFormat("too close nodes (below %s=%d)", Parameters::kMemSTMSize().c_str(), _memory->getMaxStMemSize()));
 	}
 	std::list<Link> loopClosuresAdded;
-	if(search.detect(poses, links, mapIds, processState, loopClosuresAdded, poses) < 0)
+	if(search.detect(poses, links, mapIds, iterations, processState, loopClosuresAdded, poses) < 0)
 	{
 		return -1;
 	}

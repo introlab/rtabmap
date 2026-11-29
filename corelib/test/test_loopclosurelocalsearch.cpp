@@ -100,6 +100,13 @@ std::vector<int> availableOptimizers()
 	return types;
 }
 
+// Candidate options, with the threads and the iterations of the search
+struct SearchOptions : public LoopClosureLocalSearch::CandidateOptions
+{
+	int threads = 1;
+	int iterations = 1;
+};
+
 // Run the search on the scenario. The registration succeeds only for nodes at
 // the same place (ground truth), unless "registration" is set.
 struct Result
@@ -124,7 +131,7 @@ struct Result
 Result search(
 		const Scenario & s,
 		int optimizerType,
-		const LoopClosureLocalSearch::Options & options,
+		const SearchOptions & options,
 		const LoopClosureLocalSearch::CustomCandidateFilterCallback & filter = LoopClosureLocalSearch::CustomCandidateFilterCallback(),
 		const ProgressState * state = 0,
 		const std::map<std::pair<int, int>, Transform> & wrongRegistrations = std::map<std::pair<int, int>, Transform>())
@@ -156,19 +163,20 @@ Result search(
 				}
 				info->covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.0001;
 				return t;
-			});
+			},
+			options.threads);
 	if(filter)
 	{
 		search.setCustomCandidateFilterCallback(filter, "test filter");
 	}
-	result.returned = search.detect(s.poses, s.links, s.mapIds, state, result.loopClosures, result.optimizedPoses);
+	result.returned = search.detect(s.poses, s.links, s.mapIds, options.iterations, state, result.loopClosures, result.optimizedPoses);
 	result.canceled = search.canceled();
 	return result;
 }
 
-LoopClosureLocalSearch::Options defaultOptions(int threads = 1)
+SearchOptions defaultOptions(int threads = 1)
 {
-	LoopClosureLocalSearch::Options options;
+	SearchOptions options;
 	options.clusterRadiusMax = 1.0f;
 	options.clusterAngle = M_PI/6.0f;
 	options.threads = threads;
@@ -212,7 +220,7 @@ TEST(LoopClosureLocalSearchTest, IntraAndInterSessionOptions)
 	for(int optimizer : availableOptimizers())
 	{
 		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
-		LoopClosureLocalSearch::Options options = defaultOptions();
+		SearchOptions options = defaultOptions();
 		options.interSession = false;
 		Result r = search(s, optimizer, options);
 		EXPECT_EQ(0, r.returned);
@@ -231,7 +239,7 @@ TEST(LoopClosureLocalSearchTest, NodeIdRangeOption)
 	for(int optimizer : availableOptimizers())
 	{
 		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
-		LoopClosureLocalSearch::Options options = defaultOptions();
+		SearchOptions options = defaultOptions();
 		options.fromNodeId = 3;
 		options.toNodeId = 3;
 		Result r = search(s, optimizer, options);
@@ -335,7 +343,7 @@ TEST(LoopClosureLocalSearchTest, NodeLoaderLoadsTheDataRequiredByTheRegistration
 				});
 		std::list<Link> loopClosures;
 		std::map<int, Transform> optimizedPoses;
-		search.detect(s.poses, s.links, s.mapIds, 0, loopClosures, optimizedPoses);
+		search.detect(s.poses, s.links, s.mapIds, 1, 0, loopClosures, optimizedPoses);
 		EXPECT_EQ((std::set<std::pair<bool, bool> >{{k.scan, k.words}}), requested);
 	}
 }
@@ -350,7 +358,7 @@ TEST(LoopClosureLocalSearchTest, IterationsClusterThePosesOptimizedByThePrevious
 	for(int optimizer : availableOptimizers())
 	{
 		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
-		LoopClosureLocalSearch::Options options = defaultOptions();
+		SearchOptions options = defaultOptions();
 		Result r = search(s, optimizer, options);
 		EXPECT_EQ((std::set<std::pair<int, int> >{{4,6}}), r.pairs());
 
