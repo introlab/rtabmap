@@ -150,13 +150,13 @@ int LoopClosureLocalSearch::detect(
 	loopClosuresAdded_.clear();
 	checkedLoopClosures_.clear();
 	canceled_ = false;
-	posesToCheckLoopClosures_.clear();
+	// Root of the validations: first node of the session of the loop closure
+	sessionRoots_.clear();
 	for(std::map<int, int>::const_iterator iter=mapIds_.begin(); iter!=mapIds_.end(); ++iter)
 	{
-		std::map<int, Transform>::const_iterator jter = poses_.find(iter->first);
-		if(jter != poses_.end())
+		if(poses_.find(iter->first) != poses_.end())
 		{
-			posesToCheckLoopClosures_.insert(*jter);
+			sessionRoots_.insert(std::make_pair(iter->second, iter->first)); // ids in order: keeps the first one
 		}
 	}
 
@@ -337,8 +337,18 @@ bool LoopClosureLocalSearch::findCandidates()
 	UINFO("Looking for more loop closures, clustering poses... (iteration=%d/%d, radius=%f m angle=%f rad)",
 			n+1, options_.iterations, options_.clusterRadiusMax, options_.clusterAngle);
 
+	// Cluster the poses of the nodes to check, as optimized by the previous iterations
+	std::map<int, Transform> posesToCheck;
+	for(std::map<int, int>::const_iterator iter=mapIds_.begin(); iter!=mapIds_.end(); ++iter)
+	{
+		std::map<int, Transform>::const_iterator jter = poses_.find(iter->first);
+		if(jter != poses_.end())
+		{
+			posesToCheck.insert(*jter);
+		}
+	}
 	std::multimap<int, int> clusters = graph::radiusPosesClustering(
-			posesToCheckLoopClosures_,
+			posesToCheck,
 			options_.clusterRadiusMax,
 			options_.clusterAngle);
 
@@ -618,15 +628,7 @@ void LoopClosureLocalSearch::processCandidate(Candidate & candidate, Optimizer *
 		c->guess = poses_.at(c->from).inverse() * poses_.at(c->to);
 	}
 	// use first node of the map containing from
-	c->rootId = c->from;
-	for(std::map<int, Transform>::iterator ster=posesToCheckLoopClosures_.begin(); ster!=posesToCheckLoopClosures_.end(); ++ster)
-	{
-		if(uValue(mapIds_, ster->first, 0) == c->fromS.mapId())
-		{
-			c->rootId = ster->first;
-			break;
-		}
-	}
+	c->rootId = uValue(sessionRoots_, c->fromS.mapId(), c->from);
 
 	if(parallelRegistration_)
 	{

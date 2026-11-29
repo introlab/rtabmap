@@ -46,7 +46,7 @@ using namespace rtabmap;
 namespace {
 
 // Out and back along x: nodes 1..5 at x=0..4, then 6..9 back at x=3..0 (same
-// places as 4..1). Odometry drifts by 0.1 m on y at each step back.
+// places as 4..1). Odometry drifts by "drift" m on y at each step back.
 struct Scenario
 {
 	std::map<int, Transform> groundTruth;
@@ -55,7 +55,7 @@ struct Scenario
 	std::map<int, int> mapIds;
 };
 
-Scenario makeScenario(int returnMapId = 1)
+Scenario makeScenario(int returnMapId = 1, float drift = 0.1f, double odometryInformation = 100.0)
 {
 	Scenario s;
 	const float xs[9] = {0, 1, 2, 3, 4, 3, 2, 1, 0};
@@ -63,13 +63,13 @@ Scenario makeScenario(int returnMapId = 1)
 	{
 		int id = i+1;
 		s.groundTruth.insert(std::make_pair(id, Transform(xs[i], 0, 0, 0, 0, 0)));
-		s.poses.insert(std::make_pair(id, Transform(xs[i], i>4?0.1f*(i-4):0.0f, 0, 0, 0, 0)));
+		s.poses.insert(std::make_pair(id, Transform(xs[i], i>4?drift*(i-4):0.0f, 0, 0, 0, 0)));
 		s.mapIds.insert(std::make_pair(id, i<5?1:returnMapId));
 		if(id > 1)
 		{
 			s.links.insert(std::make_pair(id-1, Link(id-1, id, Link::kNeighbor,
 					s.poses.at(id-1).inverse() * s.poses.at(id),
-					cv::Mat::eye(6, 6, CV_64FC1) * 100.0)));
+					cv::Mat::eye(6, 6, CV_64FC1) * odometryInformation)));
 		}
 	}
 	return s;
@@ -337,5 +337,25 @@ TEST(LoopClosureLocalSearchTest, NodeLoaderLoadsTheDataRequiredByTheRegistration
 		std::map<int, Transform> optimizedPoses;
 		search.detect(s.poses, s.links, s.mapIds, 0, loopClosures, optimizedPoses);
 		EXPECT_EQ((std::set<std::pair<bool, bool> >{{k.scan, k.words}}), requested);
+	}
+}
+
+TEST(LoopClosureLocalSearchTest, IterationsClusterThePosesOptimizedByThePreviousOnes)
+{
+	// Large drift (0.6 m per step back, odometry std 1 m): only (4,6) is within
+	// the cluster radius at first. Each loop closure added corrects the drift
+	// of the next nodes, bringing the next pair within the radius at the next
+	// iteration.
+	const Scenario s = makeScenario(1, 0.6f, 1.0);
+	for(int optimizer : availableOptimizers())
+	{
+		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
+		LoopClosureLocalSearch::Options options = defaultOptions();
+		Result r = search(s, optimizer, options);
+		EXPECT_EQ((std::set<std::pair<int, int> >{{4,6}}), r.pairs());
+
+		options.iterations = 4;
+		r = search(s, optimizer, options);
+		EXPECT_EQ(kExpected, r.pairs());
 	}
 }

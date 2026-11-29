@@ -205,7 +205,8 @@ private:
 			int * iterationsDone = 0) const;
 	Signature loadNode(int id);
 
-	// Cluster the poses and list the candidates of the iteration in pending_.
+	// Cluster the poses (optimized by the previous iterations) and list the
+	// candidates of the iteration in pending_.
 	// Return false if there are no clusters to check.
 	bool findCandidates();
 	// Process a batch of candidates in parallel, then add the loop closures
@@ -261,7 +262,7 @@ private:
 	std::map<int, Transform> poses_; // current optimized graph
 	std::multimap<int, Link> links_; // with the loop closures added
 	std::map<int, int> mapIds_;
-	std::map<int, Transform> posesToCheckLoopClosures_;
+	std::map<int, int> sessionRoots_; // first node of each session (root of the validations)
 	std::list<Link> loopClosuresAdded_;
 	std::multimap<int, int> checkedLoopClosures_;
 	NodeCache nodeCache_;
