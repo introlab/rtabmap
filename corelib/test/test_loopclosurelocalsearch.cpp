@@ -125,7 +125,7 @@ Result search(
 		const Scenario & s,
 		int optimizerType,
 		const LoopClosureLocalSearch::Options & options,
-		const LoopClosureLocalSearch::CandidateFilterCallback & filter = LoopClosureLocalSearch::CandidateFilterCallback(),
+		const LoopClosureLocalSearch::CustomCandidateFilterCallback & filter = LoopClosureLocalSearch::CustomCandidateFilterCallback(),
 		const ProgressState * state = 0,
 		const std::map<std::pair<int, int>, Transform> & wrongRegistrations = std::map<std::pair<int, int>, Transform>())
 {
@@ -159,7 +159,7 @@ Result search(
 			});
 	if(filter)
 	{
-		search.setCandidateFilterCallback(filter, "test filter");
+		search.setCustomCandidateFilterCallback(filter, "test filter");
 	}
 	result.returned = search.detect(s.poses, s.links, s.mapIds, state, result.loopClosures, result.optimizedPoses);
 	result.canceled = search.canceled();
@@ -265,7 +265,7 @@ TEST(LoopClosureLocalSearchTest, RejectsWrongRegistrations)
 		for(int threads : {1, 4})
 		{
 			SCOPED_TRACE(uFormat("optimizer=%d threads=%d", optimizer, threads));
-			Result r = search(s, optimizer, defaultOptions(threads), LoopClosureLocalSearch::CandidateFilterCallback(), 0, wrong);
+			Result r = search(s, optimizer, defaultOptions(threads), LoopClosureLocalSearch::CustomCandidateFilterCallback(), 0, wrong);
 			EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {3,7}, {4,6}}), r.pairs());
 		}
 	}
@@ -280,7 +280,7 @@ TEST(LoopClosureLocalSearchTest, CancelReturnsTheLoopClosuresFoundSoFar)
 	for(int optimizer : availableOptimizers())
 	{
 		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
-		Result r = search(s, optimizer, defaultOptions(), LoopClosureLocalSearch::CandidateFilterCallback(), &cancel);
+		Result r = search(s, optimizer, defaultOptions(), LoopClosureLocalSearch::CustomCandidateFilterCallback(), &cancel);
 		EXPECT_TRUE(r.canceled);
 		EXPECT_GE(r.returned, 1);
 		EXPECT_EQ(r.returned, (int)r.loopClosures.size());

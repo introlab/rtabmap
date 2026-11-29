@@ -51,7 +51,7 @@ LoopClosureLocalSearch::LoopClosureLocalSearch(
 	options_(options),
 	nodeLoaderCallback_(nodeLoaderCallback),
 	registrationCallback_(registrationCallback),
-	informationCallback_([](const cv::Mat & covariance) {return cv::Mat(covariance.inv());}),
+	customInformationCallback_([](const cv::Mat & covariance) {return cv::Mat(covariance.inv());}),
 	proximityBySpace_(Parameters::defaultRGBDProximityBySpace()),
 	optimizeFromGraphEnd_(Parameters::defaultRGBDOptimizeFromGraphEnd()),
 	optimizationMaxError_(Parameters::defaultRGBDOptimizeMaxError())
@@ -401,12 +401,12 @@ bool LoopClosureLocalSearch::findCandidates()
 		}
 	}
 
-	if(candidateFilterCallback_)
+	if(customCandidateFilterCallback_)
 	{
 		size_t clustersBefore = clusters.size();
 		for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!=clusters.end();)
 		{
-			if(!candidateFilterCallback_(iter->first, iter->second))
+			if(!customCandidateFilterCallback_(iter->first, iter->second))
 			{
 				iter = clusters.erase(iter);
 			}
@@ -416,7 +416,7 @@ bool LoopClosureLocalSearch::findCandidates()
 			}
 		}
 		UINFO("Looking for more loop closures: filtered %ld/%ld clusters for %s.",
-			clustersBefore-clusters.size(), clustersBefore, candidateFilterDescription_.c_str());
+			clustersBefore-clusters.size(), clustersBefore, customCandidateFilterDescription_.c_str());
 	}
 
 	// Candidates in clusters order
@@ -469,10 +469,7 @@ void LoopClosureLocalSearch::processBatch()
 	// registrations in progress then finish, and are validated in this
 	// batch if they succeed (so a batch can have up to about twice
 	// "threads" validations). The batch ends when all threads are done.
-	batch_.clear();
-	batchNodes_.clear();
-	validating_ = 0;
-	double batchLoadingTime = 0.0;
+	Batch batch;
 	UTimer batchTimer;
 
 #ifdef _OPENMP
@@ -486,38 +483,37 @@ void LoopClosureLocalSearch::processBatch()
 		UASSERT(k < (int)optimizers_.size());
 		while(true)
 		{
-			Candidate * c = 0;
-			{
-				UScopeMutex lock(pickMutex_);
-				c = pickNext();
-			}
+			Candidate * c = pickNext(batch);
 			if(c == 0)
 			{
 				break;
 			}
-			processCandidate(*c, optimizers_[k].get());
+			processCandidate(batch, *c, optimizers_[k].get());
 		}
 	}
 
 	double batchProcessingTime = batchTimer.ticks();
-	for(std::list<Candidate>::iterator iter=batch_.begin(); iter!=batch_.end(); ++iter)
+	for(std::list<Candidate>::iterator iter=batch.candidates.begin(); iter!=batch.candidates.end(); ++iter)
 	{
-		batchLoadingTime += iter->loadingTime;
+		batch.loadingTime += iter->loadingTime; // the failed ones are already counted
 	}
 	int passedCount = 0;
 	int recheckCount = 0;
-	resolveBatch(passedCount, recheckCount);
+	resolveBatch(batch, passedCount, recheckCount);
 
-	UINFO("Batch of %d candidates (%d validated): loading=%fs, loading+registration+validation=%fs, joint optimization=%fs, passed=%d, unverified=%d, rechecked=%d%s",
-			(int)batch_.size(), validating_, batchLoadingTime, batchProcessingTime, batchTimer.ticks(), passedCount, (int)unverified_.size(), recheckCount,
-			nodeCache_.maxBytes>0?uFormat(", node cache: %d nodes, %d MB, hits=%d misses=%d",
-					(int)nodeCache_.nodes.size(), int(nodeCache_.bytes/(1024*1024)), nodeCache_.hits, nodeCache_.misses).c_str():"");
+	if(batch.picked > 0) // the last candidates can all be dropped when picking them (no batch)
+	{
+		UINFO("Batch of %d candidates (%d validated): loading=%fs, loading+registration+validation=%fs, joint optimization=%fs, passed=%d, unverified=%d, rechecked=%d%s",
+				batch.picked, batch.validating, batch.loadingTime, batchProcessingTime, batchTimer.ticks(), passedCount, (int)unverified_.size(), recheckCount,
+				nodeCache_.maxBytes>0?uFormat(", node cache: %d nodes, %d MB, hits=%d misses=%d",
+						(int)nodeCache_.nodes.size(), int(nodeCache_.bytes/(1024*1024)), nodeCache_.hits, nodeCache_.misses).c_str():"");
+	}
 
 	int progress = progress_.totalCandidates>0?(100*(progress_.totalCandidates - (int)pending_.size()))/progress_.totalCandidates:100;
-	if(progress >= progress_.nextProgress && !batch_.empty())
+	if(progress >= progress_.nextProgress && batch.picked > 0)
 	{
 		progress_.nextProgress = (progress/10+1)*10;
-		const Candidate & last = batch_.back();
+		const PendingCandidate & last = batch.lastPicked;
 		std::string msg = uFormat("Iteration %d/%d: %d%% done (%d/%d candidates), current cluster %d->%d (%d/%d), %d loop closures found so far.",
 				progress_.iteration+1, options_.iterations, progress, progress_.totalCandidates - (int)pending_.size(), progress_.totalCandidates,
 				last.from, last.to, last.clusterIndex+1, progress_.clusters, (int)loopClosuresAdded_.size());
@@ -525,9 +521,10 @@ void LoopClosureLocalSearch::processBatch()
 	}
 }
 
-LoopClosureLocalSearch::Candidate * LoopClosureLocalSearch::pickNext()
+LoopClosureLocalSearch::Candidate * LoopClosureLocalSearch::pickNext(Batch & batch)
 {
-	while(validating_ < threads_ &&
+	UScopeMutex lock(batch.mutex);
+	while(batch.validating < threads_ &&
 		  !(processState_ && processState_->isCanceled()))
 	{
 		std::list<PendingCandidate>::iterator iter=pending_.begin();
@@ -538,8 +535,8 @@ LoopClosureLocalSearch::Candidate * LoopClosureLocalSearch::pickNext()
 			{
 				break; // will be removed below
 			}
-			if(batchNodes_.find(iter->from) == batchNodes_.end() &&
-			   batchNodes_.find(iter->to) == batchNodes_.end())
+			if(batch.nodes.find(iter->from) == batch.nodes.end() &&
+			   batch.nodes.find(iter->to) == batch.nodes.end())
 			{
 				break; // independent of the candidates in progress
 			}
@@ -565,19 +562,31 @@ LoopClosureLocalSearch::Candidate * LoopClosureLocalSearch::pickNext()
 		}
 
 		checkedLoopClosures_.insert(std::make_pair(candidate.from, candidate.to));
-		batch_.push_back(Candidate());
-		Candidate & c = batch_.back();
+		++batch.picked;
+		batch.lastPicked = candidate;
+		batch.candidates.push_back(Candidate());
+		Candidate & c = batch.candidates.back();
 		c.from = candidate.from;
 		c.to = candidate.to;
 		c.clusterIndex = candidate.clusterIndex;
-		batchNodes_.insert(c.from);
-		batchNodes_.insert(c.to);
+		batch.nodes.insert(c.from);
+		batch.nodes.insert(c.to);
 		return &c;
 	}
 	return 0;
 }
 
-void LoopClosureLocalSearch::processCandidate(Candidate & candidate, Optimizer * optimizer)
+void LoopClosureLocalSearch::releaseCandidate(Batch & batch, const Candidate * c)
+{
+	UScopeMutex lock(batch.mutex);
+	batch.nodes.erase(c->from);
+	batch.nodes.erase(c->to);
+	batch.loadingTime += c->loadingTime;
+	// Most registrations fail, a batch would keep many of them otherwise
+	batch.candidates.remove_if([c](const Candidate & other) {return &other == c;});
+}
+
+void LoopClosureLocalSearch::processCandidate(Batch & batch, Candidate & candidate, Optimizer * optimizer)
 {
 	Candidate * c = &candidate;
 	// Load the nodes. The node loader is only reading here (and the
@@ -591,7 +600,7 @@ void LoopClosureLocalSearch::processCandidate(Candidate & candidate, Optimizer *
 	}
 	else
 	{
-		UScopeMutex lock(pickMutex_);
+		UScopeMutex lock(batch.mutex);
 		c->fromS = loadNode(c->from);
 		c->toS = loadNode(c->to);
 	}
@@ -615,12 +624,7 @@ void LoopClosureLocalSearch::processCandidate(Candidate & candidate, Optimizer *
 	}
 	if(skip)
 	{
-		c->fromS = Signature();
-		c->toS = Signature();
-		UScopeMutex lock(pickMutex_);
-		batchNodes_.erase(c->from);
-		batchNodes_.erase(c->to);
-		c->processed = true;
+		releaseCandidate(batch, c);
 		return;
 	}
 	if(proximityBySpace_)
@@ -636,28 +640,24 @@ void LoopClosureLocalSearch::processCandidate(Candidate & candidate, Optimizer *
 	}
 	else
 	{
-		UScopeMutex lock(pickMutex_);
+		UScopeMutex lock(batch.mutex);
 		c->t = registrationCallback_(c->fromS, c->toS, c->guess, &c->info);
 	}
 	c->registrationTime = timer.ticks();
-	// The nodes are not needed anymore: free them now, as a batch
-	// can contain many candidates if their registration fails.
+	// The nodes are not needed anymore: free them now
 	c->fromS = Signature();
 	c->toS = Signature();
 	if(c->t.isNull())
 	{
 		// doesn't change the graph, free its nodes for the next candidates
-		UScopeMutex lock(pickMutex_);
-		batchNodes_.erase(c->from);
-		batchNodes_.erase(c->to);
-		c->processed = true;
+		releaseCandidate(batch, c);
 		return;
 	}
 	{
-		UScopeMutex lock(pickMutex_);
-		++validating_;
+		UScopeMutex lock(batch.mutex);
+		++batch.validating;
 	}
-	c->link = Link(c->from, c->to, Link::kUserClosure, c->t, informationCallback_(c->info.covariance));
+	c->link = Link(c->from, c->to, Link::kUserClosure, c->t, customInformationCallback_(c->info.covariance));
 	std::multimap<int, Link> linksOut;
 	c->rejection = validateLinks(optimizer, c->rootId, std::vector<Link>(1, c->link), c->optimizedPoses, linksOut, &c->optimizationIterations);
 	UASSERT(graph::findLink(linksOut, c->from, c->to) != linksOut.end());
@@ -671,11 +671,11 @@ void LoopClosureLocalSearch::processCandidate(Candidate & candidate, Optimizer *
 	c->processed = true;
 }
 
-void LoopClosureLocalSearch::resolveBatch(int & passedCount, int & recheckCount)
+void LoopClosureLocalSearch::resolveBatch(Batch & batch, int & passedCount, int & recheckCount)
 {
 	std::vector<Candidate*> passed;
 	std::vector<Candidate*> failed;
-	for(std::list<Candidate>::iterator iter=batch_.begin(); iter!=batch_.end(); ++iter)
+	for(std::list<Candidate>::iterator iter=batch.candidates.begin(); iter!=batch.candidates.end(); ++iter)
 	{
 		Candidate & c = *iter;
 		if(c.processed && !c.t.isNull())

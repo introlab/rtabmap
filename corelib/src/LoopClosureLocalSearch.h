@@ -89,15 +89,24 @@ public:
 		int cacheSizeMB = 0; // cache of the loaded nodes (0 = no cache)
 	};
 
+	// Thread safety of the callbacks: with more than one thread, the node
+	// loader and the registration are called from several threads at the same
+	// time, unless the registration is done one at a time (registration
+	// parameters not thread-safe, see Rtabmap::detectMoreLoopClosures()). The
+	// information callback is always called from several threads. The
+	// candidate filter is called from one thread. The data they use must not
+	// be modified during detect().
+
 	// Load a node, with the data required by the registration: its scan and
-	// its visual features (words).
+	// its visual features (words). Thread-safe (see above).
 	typedef std::function<Signature(int id, bool withScan, bool withWords)> NodeLoaderCallback;
-	// Register two nodes, return a null transform if it fails.
+	// Register two nodes, return a null transform if it fails. Thread-safe
+	// (see above).
 	typedef std::function<Transform(Signature & from, Signature & to, const Transform & guess, RegistrationInfo * info)> RegistrationCallback;
-	// Information matrix of a registration from its covariance.
-	typedef std::function<cv::Mat(const cv::Mat & covariance)> InformationCallback;
+	// Information matrix of a registration from its covariance. Thread-safe.
+	typedef std::function<cv::Mat(const cv::Mat & covariance)> CustomInformationCallback;
 	// Return true to keep the candidate (pair of nodes) before its registration.
-	typedef std::function<bool(int from, int to)> CandidateFilterCallback;
+	typedef std::function<bool(int from, int to)> CustomCandidateFilterCallback;
 
 	/**
 	 * @param parameters Graph optimization parameters (one optimizer is created
@@ -111,10 +120,12 @@ public:
 			const NodeLoaderCallback & nodeLoaderCallback,
 			const RegistrationCallback & registrationCallback);
 
-	// Default: covariance.inv()
-	void setInformationCallback(const InformationCallback & callback) {informationCallback_ = callback;}
-	// Candidates rejected by the filter are logged as filtered "for <description>".
-	void setCandidateFilterCallback(const CandidateFilterCallback & callback, const std::string & description) {candidateFilterCallback_ = callback; candidateFilterDescription_ = description;}
+	// Optional: information matrix of the loop closures from the covariance of
+	// their registration (default: covariance.inv()).
+	void setCustomInformationCallback(const CustomInformationCallback & callback) {customInformationCallback_ = callback;}
+	// Optional: filter the candidates before their registration (default: all
+	// kept). Candidates rejected are logged as filtered "for <description>".
+	void setCustomCandidateFilterCallback(const CustomCandidateFilterCallback & callback, const std::string & description) {customCandidateFilterCallback_ = callback; customCandidateFilterDescription_ = description;}
 
 	/**
 	 * @param poses The optimized graph.
@@ -193,6 +204,20 @@ private:
 		int misses = 0;
 	};
 
+	// A batch of candidates processed in parallel (see processBatch())
+	struct Batch
+	{
+		std::list<Candidate> candidates; // in progress or validated (stable references)
+		std::set<int> nodes; // of the candidates in progress or validated
+		int validating = 0; // registered, validating or validated
+		int picked = 0; // candidates picked, including the ones released
+		double loadingTime = 0.0;
+		PendingCandidate lastPicked = {0, 0, 0};
+		// Picking is done one at a time. If registration is not thread-safe,
+		// loading and registration are done under the same lock.
+		UMutex mutex;
+	};
+
 	// Optimize the graph with the new links from rootId and check its errors.
 	// Return an empty string if accepted, otherwise the reason of the
 	// rejection. The graph is not modified, so it can be called in parallel.
@@ -212,15 +237,18 @@ private:
 	// Process a batch of candidates in parallel, then add the loop closures
 	// that passed.
 	void processBatch();
-	// Called with pickMutex_ locked: pick the next candidate and reserve its
-	// nodes. Return 0 if no more candidates can be picked.
-	Candidate * pickNext();
+	// Pick the next candidate and reserve its nodes (thread-safe). Return 0 if
+	// no more candidates can be picked.
+	Candidate * pickNext(Batch & batch);
 	// Load, register and validate a candidate (in parallel).
-	void processCandidate(Candidate & candidate, Optimizer * optimizer);
+	void processCandidate(Batch & batch, Candidate & candidate, Optimizer * optimizer);
+	// Remove a candidate that failed (missing data or registration) from the
+	// batch, and free its nodes for the next ones (thread-safe).
+	void releaseCandidate(Batch & batch, const Candidate * c);
 	// Sort the candidates of the batch: confirm the loop closures verified, add
 	// the ones that passed, check again the ones that may have failed because
 	// of others.
-	void resolveBatch(int & passedCount, int & recheckCount);
+	void resolveBatch(Batch & batch, int & passedCount, int & recheckCount);
 	// Validate together the loop closures not verified yet (end of iteration).
 	void verifyUnverified();
 
@@ -243,9 +271,9 @@ private:
 	Options options_;
 	NodeLoaderCallback nodeLoaderCallback_;
 	RegistrationCallback registrationCallback_;
-	InformationCallback informationCallback_;
-	CandidateFilterCallback candidateFilterCallback_;
-	std::string candidateFilterDescription_;
+	CustomInformationCallback customInformationCallback_;
+	CustomCandidateFilterCallback customCandidateFilterCallback_;
+	std::string customCandidateFilterDescription_;
 	bool proximityBySpace_;
 	bool optimizeFromGraphEnd_;
 	float optimizationMaxError_;
@@ -283,14 +311,6 @@ private:
 	// Loop closures added to the graph that passed their validation, but
 	// not yet validated together with the others of their batch.
 	std::vector<Candidate> unverified_;
-
-	// Batch state
-	std::list<Candidate> batch_; // stable references
-	std::set<int> batchNodes_;
-	int validating_; // registered, validating or validated
-	// Picking is done one at a time. If registration is not thread-safe,
-	// loading and registration are done under the same lock.
-	UMutex pickMutex_;
 };
 
 } // namespace rtabmap

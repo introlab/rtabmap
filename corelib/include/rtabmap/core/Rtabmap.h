@@ -650,7 +650,8 @@ public:
 	 *
 	 * @param clusterRadiusMax Maximum metric distance (m) between two candidate nodes.
 	 * @param clusterAngle Maximum angular distance (rad) between two candidate nodes.
-	 * @param iterations Number of refinement passes.
+	 * @param iterations Number of passes: each pass clusters the poses optimized with the
+	 *        loop closures found by the previous ones, until no loop closures are found.
 	 * @param intraSession Include loop closures within the same map session.
 	 * @param interSession Include loop closures between different map sessions.
 	 * @param state Optional progress sink; cancellation requests are honored.
@@ -668,12 +669,16 @@ public:
 	 * @param threads Number of loop closure candidates registered and validated in parallel
 	 *        (OpenMP), each one with its own graph optimizer, against the graph as it was at
 	 *        the beginning of their batch. Candidates of a batch don't share nodes. If more than
-	 *        one is accepted, they are optimized together and all rejected if the graph errors
-	 *        are too large. 0 means the number of cores. Registrations are done one at a time
+	 *        one is accepted in a batch, they are verified together (by the next validations
+	 *        including them, or by a joint optimization). If they are not valid together, they
+	 *        are checked again one by one (in clusters order) to keep the ones that fit, and the
+	 *        candidates rejected because of them are checked again: the result is the same as
+	 *        with one thread. 0 means the number of cores. Registrations are done one at a time
 	 *        if the registration pipeline is not thread-safe (re-extracted features, learned
-	 *        matchers, local bundle adjustment). Without re-extraction of the features
-	 *        (@ref Parameters::kRGBDLoopClosureReextractFeatures()), only nodes with features are
-	 *        checked. With ICP, only nodes with a scan are checked.
+	 *        matchers, local bundle adjustment). Only the nodes with the data required by the
+	 *        registration are checked: features without their re-extraction
+	 *        (@ref Parameters::kRGBDLoopClosureReextractFeatures()) with visual registration or
+	 *        without guess (@ref Parameters::kRGBDProximityBySpace() false), and scans with ICP.
 	 * @param dryRun If true, the loop closures are detected but not added to the map.
 	 * @param cacheSizeMB Size (MB) of a cache of the nodes loaded for registration, which are
 	 *        then not loaded again from the database for the next candidates they are in

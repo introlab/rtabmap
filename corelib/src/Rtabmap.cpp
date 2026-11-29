@@ -6642,13 +6642,13 @@ int Rtabmap::detectMoreLoopClosures(
 			[this](Signature & from, Signature & to, const Transform & guess, RegistrationInfo * info) {
 				return _memory->computeTransform(from, to, guess, info);
 			});
-	search.setInformationCallback([this](const cv::Mat & covariance) {
+	search.setCustomInformationCallback([this](const cv::Mat & covariance) {
 		return getInformation(covariance);
 	});
 	if(_memory->getMaxStMemSize() > 1)
 	{
 		// Ignore the nodes close to each other in the graph (in the same STM)
-		search.setCandidateFilterCallback([this](int from, int to) {
+		search.setCustomCandidateFilterCallback([this](int from, int to) {
 				if(abs(from - to) < _memory->getMaxStMemSize())
 				{
 					return false;
