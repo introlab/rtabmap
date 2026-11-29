@@ -966,12 +966,14 @@ public:
 	void adjustLikelihood(std::map<int, float> & likelihood) const;
 
 private:
-	// Check the errors of an optimized graph (RGBD/OptimizeMaxError). Return an
-	// empty string if accepted, otherwise the reason of the rejection.
+	// Check the linear and angular errors of an optimized graph
+	// (RGBD/OptimizeMaxError). Return an empty string if accepted, otherwise
+	// the reason of the rejection. The errors computed can be returned.
 	std::string checkGraphErrors(
 			const Optimizer * optimizer,
 			const std::map<int, Transform> & optimizedPoses,
-			const std::multimap<int, Link> & links) const;
+			const std::multimap<int, Link> & links,
+			graph::MaxGraphErrors * errorsOut = 0) const;
 	// Add loop closures to memory and update the local optimized graph
 	int addLoopClosuresToMap(const std::list<Link> & loopClosures, const std::map<int, Transform> & guessPoses);
 	void setInitialGuessFromPreviousMaps(

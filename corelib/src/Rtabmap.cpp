@@ -7594,15 +7594,26 @@ int Rtabmap::detectMoreLoopClosures(
 std::string Rtabmap::checkGraphErrors(
 		const Optimizer * optimizer,
 		const std::map<int, Transform> & optimizedPoses,
-		const std::multimap<int, Link> & linksOut) const
+		const std::multimap<int, Link> & linksOut,
+		graph::MaxGraphErrors * errorsOut) const
 {
-	graph::MaxGraphErrors maxGraphErrors = graph::computeMaxGraphErrors(optimizedPoses, linksOut);
+	UASSERT(optimizer != 0);
+	graph::MaxGraphErrors maxGraphErrors = graph::computeMaxGraphErrors(optimizedPoses, linksOut, optimizer->isSlam2d());
+	if(errorsOut)
+	{
+		*errorsOut = maxGraphErrors;
+	}
+	// Linear and angular errors are checked independently: the angular error is
+	// computed for a subset of the links of the linear error (e.g., not for
+	// landmarks without orientation), so the angular link is valid only if the
+	// linear link is valid.
+	std::string rejection;
 	if(maxGraphErrors.linearLink.isValid())
 	{
 		UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
 		if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
 		{
-			return uFormat("graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
+			rejection = uFormat("graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
 						"\"%s\" is %f.",
 						maxGraphErrors.linear,
 						maxGraphErrors.linearLink.from(),
@@ -7615,7 +7626,7 @@ std::string Rtabmap::checkGraphErrors(
 		else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !optimizer->isRobust())
 		{
 			UERROR("Huge optimization error detected!"
-					"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
+					"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f m). You may consider "
 					"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
 					maxGraphErrors.linearRatio,
 					maxGraphErrors.linearLink.from(),
@@ -7626,36 +7637,36 @@ std::string Rtabmap::checkGraphErrors(
 					Parameters::kRGBDOptimizeMaxError().c_str());
 		}
 	}
-	else if(maxGraphErrors.angularLink.isValid())
+	if(rejection.empty() && maxGraphErrors.angularLink.isValid())
 	{
 		UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
 		if(_optimizationMaxError > 0.0f && maxGraphErrors.angularRatio > _optimizationMaxError)
 		{
-			return uFormat("graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
-						"\"%s\" is %f m.",
+			rejection = uFormat("graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
+						"\"%s\" is %f.",
 						maxGraphErrors.angular*180.0f/M_PI,
 						maxGraphErrors.angularLink.from(),
 						maxGraphErrors.angularLink.to(),
 						maxGraphErrors.angularRatio,
-						sqrt(maxGraphErrors.angularLink.rotVariance()),
+						sqrt(maxGraphErrors.angularLink.rotVariance())*180.0f/M_PI,
 						Parameters::kRGBDOptimizeMaxError().c_str(),
 						_optimizationMaxError);
 		}
 		else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !optimizer->isRobust())
 		{
 			UERROR("Huge optimization error detected!"
-					"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
+					"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f deg, stddev=%f deg). You may consider "
 					"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
 					maxGraphErrors.angularRatio,
 					maxGraphErrors.angularLink.from(),
 					maxGraphErrors.angularLink.to(),
 					maxGraphErrors.angularLink.type(),
-					maxGraphErrors.angular*180.0f/CV_PI,
-					sqrt(maxGraphErrors.angularLink.rotVariance()),
+					maxGraphErrors.angular*180.0f/M_PI,
+					sqrt(maxGraphErrors.angularLink.rotVariance())*180.0f/M_PI,
 					Parameters::kRGBDOptimizeMaxError().c_str());
 		}
 	}
-	return "";
+	return rejection;
 }
 
 int Rtabmap::addLoopClosures(const std::list<Link> & loopClosuresIn)
@@ -8098,74 +8109,10 @@ bool Rtabmap::addLink(const Link & link)
 		}
 		else if(_graphOptimizer->iterations() > 0) // the errors of a graph not optimized are not meaningful (like in process())
 		{
-			graph::MaxGraphErrors maxGraphErrors;
-
-			maxGraphErrors = graph::computeMaxGraphErrors(
-					poses,
-					links);
-			if(maxGraphErrors.linearLink.isValid())
+			std::string rejection = checkGraphErrors(_graphOptimizer, poses, links);
+			if(!rejection.empty())
 			{
-				UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
-				if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
-				{
-					msg = uFormat("Rejecting edge %d->%d because "
-							  "graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
-							  "\"%s\" is %f.",
-							  link.from(),
-							  link.to(),
-							  maxGraphErrors.linear,
-							  maxGraphErrors.linearLink.from(),
-							  maxGraphErrors.linearLink.to(),
-							  maxGraphErrors.linearRatio,
-							  sqrt(maxGraphErrors.linearLink.transVariance()),
-							  Parameters::kRGBDOptimizeMaxError().c_str(),
-							  _optimizationMaxError);
-				}
-				else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !_graphOptimizer->isRobust())
-				{
-					UERROR("Huge optimization error detected!"
-							"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-							"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-							maxGraphErrors.linearRatio,
-							maxGraphErrors.linearLink.from(),
-							maxGraphErrors.linearLink.to(),
-							maxGraphErrors.linearLink.type(),
-							maxGraphErrors.linear,
-							sqrt(maxGraphErrors.linearLink.transVariance()),
-							Parameters::kRGBDOptimizeMaxError().c_str());
-				}
-			}
-			else if(maxGraphErrors.angularLink.isValid())
-			{
-				UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
-				if(_optimizationMaxError > 0.0f && maxGraphErrors.angularRatio > _optimizationMaxError)
-				{
-					msg = uFormat("Rejecting edge %d->%d because "
-							  "graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
-							  "\"%s\" is %f m.",
-							  link.from(),
-							  link.to(),
-							  maxGraphErrors.angular*180.0f/M_PI,
-							  maxGraphErrors.angularLink.from(),
-							  maxGraphErrors.angularLink.to(),
-							  maxGraphErrors.angularRatio,
-							  sqrt(maxGraphErrors.angularLink.rotVariance()),
-							  Parameters::kRGBDOptimizeMaxError().c_str(),
-							  _optimizationMaxError);
-				}
-				else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !_graphOptimizer->isRobust())
-				{
-					UERROR("Huge optimization error detected!"
-							"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-							"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-							maxGraphErrors.angularRatio,
-							maxGraphErrors.angularLink.from(),
-							maxGraphErrors.angularLink.to(),
-							maxGraphErrors.angularLink.type(),
-							maxGraphErrors.angular*180.0f/CV_PI,
-							sqrt(maxGraphErrors.angularLink.rotVariance()),
-							Parameters::kRGBDOptimizeMaxError().c_str());
-				}
+				msg = uFormat("Rejecting edge %d->%d because %s", link.from(), link.to(), rejection.c_str());
 			}
 		}
 		if(!msg.empty())

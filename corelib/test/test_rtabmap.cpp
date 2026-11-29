@@ -4097,15 +4097,15 @@ std::set<std::pair<int, int> > detectOnPath(const std::vector<PathNode> & path, 
 
 TEST(RtabmapTest, DetectMoreLoopClosuresInParallelChecksAgainOneByOneLoopClosuresInvalidTogether)
 {
-	// Odometry drifts by 0.8 m only on the last step (N8->N9). (1,9) and
+	// Odometry drifts by 1 m only on the last step (N8->N9). (1,9) and
 	// (2,8) both say "same place": (2,8) agrees with odometry, (1,9) alone
 	// spreads the drift over the whole loop, but together the drift is
 	// constrained on the small loop 1-2-8-9, making a too large error.
 	const std::vector<PathNode> path = {
 		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
-		{3,0,25}, {2,0,26}, {1,0,21}, {0,0.8f,20}};
+		{3,0,25}, {2,0,26}, {1,0,21}, {0,1.0f,20}};
 	ParametersMap params = detectMoreLoopClosuresParams();
-	params[Parameters::kRGBDOptimizeMaxError()] = "1";
+	params[Parameters::kRGBDOptimizeMaxError()] = "3";
 	for(int optimizer : availableGraphOptimizers())
 	{
 		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
@@ -4126,9 +4126,9 @@ TEST(RtabmapTest, DetectMoreLoopClosuresInParallelRechecksCandidatesRejectedBeca
 	// of them.
 	const std::vector<PathNode> path = {
 		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
-		{3,0,23}, {2,0,26}, {1,0,21}, {0,0.8f,20}};
+		{3,0,23}, {2,0,26}, {1,0,21}, {0,1.0f,20}};
 	ParametersMap params = detectMoreLoopClosuresParams();
-	params[Parameters::kRGBDOptimizeMaxError()] = "1";
+	params[Parameters::kRGBDOptimizeMaxError()] = "3";
 	for(int optimizer : availableGraphOptimizers())
 	{
 		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
@@ -4149,9 +4149,9 @@ TEST(RtabmapTest, DetectMoreLoopClosuresInParallelReplacesFailedRegistrationsInT
 	// on N7->N8 only), (4,6) fails registration.
 	const std::vector<PathNode> path = {
 		{-1,0,27}, {0,0,20}, {1,0,21}, {2,0,22}, {3,0,23},
-		{2,0,24}, {1,0,21}, {0,0.8f,20}, {-1,0.8f,29}};
+		{2,0,24}, {1,0,21}, {0,1.0f,20}, {-1,1.0f,29}};
 	ParametersMap params = detectMoreLoopClosuresParams();
-	params[Parameters::kRGBDOptimizeMaxError()] = "1";
+	params[Parameters::kRGBDOptimizeMaxError()] = "3";
 	for(int optimizer : availableGraphOptimizers())
 	{
 		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
@@ -4311,6 +4311,30 @@ TEST(RtabmapTest, AddLoopClosuresValidatesThemWithTheLocalGraph)
 	// The good ones: added
 	EXPECT_EQ(4, rtabmap.addLoopClosures(loopClosures));
 	EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {2,8}, {3,7}, {4,6}}), loopClosuresOf(rtabmap, (int)path.size()));
+	rtabmap.close(false);
+}
+
+TEST(RtabmapTest, AddLoopClosuresAndAddLinkRejectLargeAngularErrors)
+{
+	// A link with the right translation but a wrong roll around the axis of
+	// motion: the optimized positions don't change (linear errors ~0), only the
+	// orientations (angular errors), which must also be checked.
+	const std::vector<PathNode> path = {{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24}};
+	ParametersMap params = detectMoreLoopClosuresParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "3";
+	Rtabmap rtabmap;
+	rtabmap.init(params);
+	processPath(rtabmap, path);
+	const cv::Mat inf = cv::Mat::eye(6, 6, CV_64FC1) * 100.0;
+	const Link wrongRoll(1, 3, Link::kUserClosure, Transform(2.0f, 0, 0, M_PI/2.0f, 0, 0), inf);
+	EXPECT_EQ(-1, rtabmap.addLoopClosures(std::list<Link>(1, wrongRoll)));
+	EXPECT_FALSE(rtabmap.addLink(wrongRoll));
+	EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
+
+	// Same link with the right roll: accepted
+	EXPECT_EQ(1, rtabmap.addLoopClosures(std::list<Link>(1, Link(1, 3, Link::kUserClosure, Transform(2.0f, 0, 0, 0, 0, 0), inf))));
+	EXPECT_TRUE(rtabmap.addLink(Link(2, 4, Link::kUserClosure, Transform(2.0f, 0, 0, 0, 0, 0), inf)));
+	EXPECT_EQ((std::set<std::pair<int, int> >{{1,3}, {2,4}}), loopClosuresOf(rtabmap, (int)path.size()));
 	rtabmap.close(false);
 }
 
