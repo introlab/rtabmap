@@ -7019,6 +7019,43 @@ int Rtabmap::detectMoreLoopClosures(
 			return rejection.empty();
 		};
 
+		// Loop closures valid individually but not together: check them again
+		// one by one (in clusters order), each one against the graph with the
+		// ones kept before it, to keep the ones that fit. Return the ones kept
+		// (back in the graph), the others are removed from the graph.
+		auto checkOneByOne = [&](std::vector<Candidate*> toCheck) -> std::vector<Candidate*>
+		{
+			std::sort(toCheck.begin(), toCheck.end(), [](const Candidate * a, const Candidate * b) {
+				return a->clusterIndex < b->clusterIndex;
+			});
+			for(size_t k=0; k<toCheck.size(); ++k)
+			{
+				removeLink(*toCheck[k]);
+			}
+			std::vector<Candidate*> kept;
+			for(size_t k=0; k<toCheck.size(); ++k)
+			{
+				Candidate & c = *toCheck[k];
+				std::map<int, Transform> optimizedPoses;
+				std::multimap<int, Link> linksOut;
+				std::string rejection = validateLinks(_graphOptimizer, c.rootId, std::vector<Link>(1, c.link), optimizedPoses, linksOut);
+				if(rejection.empty())
+				{
+					links.insert(std::make_pair(c.from, c.link));
+					addedLinks.insert(c.from);
+					addedLinks.insert(c.to);
+					uInsert(poses, optimizedPoses);
+					kept.push_back(&c);
+				}
+				else
+				{
+					UWARN("Rejecting edge %d->%d (checked again alone after being rejected with others) because %s",
+							c.from, c.to, rejection.c_str());
+				}
+			}
+			return kept;
+		};
+
 		const int totalCandidates = (int)pending.size();
 		int nextProgress = 10; // report progress at each 10% of the candidates
 		UINFO("Iteration %d/%d: %d loop closure candidates to check (%d clusters).", n+1, iterations, totalCandidates, (int)clusters.size());
@@ -7320,16 +7357,26 @@ int Rtabmap::detectMoreLoopClosures(
 				}
 				else
 				{
-					// We cannot know which combination is wrong, so all of them are rejected
+					// Check them again one by one to keep the ones that fit
 					std::string ids;
 					for(size_t k=0; k<ambiguous.size(); ++k)
 					{
 						ids += uFormat("%s%d->%d", k>0?", ":"", ambiguous[k]->from, ambiguous[k]->to);
-						removeLink(*ambiguous[k]);
-						rejectedUnverified.insert(std::make_pair(ambiguous[k]->from, ambiguous[k]->to));
 					}
-					UWARN("Rejecting %d loop closures (%s), valid individually but not together: %s",
+					UWARN("%d loop closures (%s) valid individually but not together (%s), checking them again one by one.",
 							(int)ambiguous.size(), ids.c_str(), rejection.c_str());
+					std::vector<Candidate*> kept = checkOneByOne(ambiguous);
+					for(size_t k=0; k<ambiguous.size(); ++k)
+					{
+						if(std::find(kept.begin(), kept.end(), ambiguous[k]) != kept.end())
+						{
+							verified[ambiguous[k] - &unverified[0]] = true;
+						}
+						else
+						{
+							rejectedUnverified.insert(std::make_pair(ambiguous[k]->from, ambiguous[k]->to));
+						}
+					}
 				}
 			}
 
@@ -7454,14 +7501,22 @@ int Rtabmap::detectMoreLoopClosures(
 			}
 			else
 			{
+				// Check them again one by one to keep the ones that fit
 				std::string ids;
 				for(size_t i=0; i<unverified.size(); ++i)
 				{
 					ids += uFormat("%s%d->%d", i>0?", ":"", unverified[i].from, unverified[i].to);
-					removeLink(unverified[i]);
 				}
-				UWARN("Rejecting %d loop closures (%s), valid individually but not together: %s",
+				UWARN("%d loop closures (%s) valid individually but not together (%s), checking them again one by one.",
 						(int)unverified.size(), ids.c_str(), rejection.c_str());
+				std::vector<Candidate*> kept = checkOneByOne(toCheck);
+				for(size_t i=0; i<kept.size(); ++i)
+				{
+					if(!confirm(*kept[i]))
+					{
+						return -1;
+					}
+				}
 			}
 			unverified.clear();
 		}

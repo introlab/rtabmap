@@ -4062,38 +4062,60 @@ TEST(RtabmapTest, DetectMoreLoopClosuresInParallelOnlyBatchesIndependentCandidat
 	}
 }
 
-TEST(RtabmapTest, DetectMoreLoopClosuresInParallelRejectsBatchInvalidTogether)
+namespace {
+// Pose-graph optimizers available, except TORO: it doesn't converge exactly,
+// and its results are not repeatable enough to compare graph errors with a
+// threshold between runs.
+std::vector<int> availableGraphOptimizers()
 {
-	// Odometry drifts by 0.4 m only on the last step (N8->N9). (1,9) and
+	std::vector<int> types;
+	for(int type : {Optimizer::kTypeG2O, Optimizer::kTypeGTSAM, Optimizer::kTypeCeres})
+	{
+		if(Optimizer::isAvailable((Optimizer::Type)type))
+		{
+			types.push_back(type);
+		}
+	}
+	return types;
+}
+
+// Detect more loop closures on the path with an optimizer and a number of
+// threads, return the loop closures found.
+std::set<std::pair<int, int> > detectOnPath(const std::vector<PathNode> & path, ParametersMap params, int optimizer, int threads, float radius = 1.0f)
+{
+	params[Parameters::kOptimizerStrategy()] = uNumber2Str(optimizer);
+	Rtabmap rtabmap;
+	rtabmap.init(params);
+	processPath(rtabmap, path);
+	int added = rtabmap.detectMoreLoopClosures(radius, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, threads);
+	std::set<std::pair<int, int> > loopClosures = loopClosuresOf(rtabmap, (int)path.size());
+	EXPECT_EQ((int)loopClosures.size(), added);
+	rtabmap.close(false);
+	return loopClosures;
+}
+} // namespace
+
+TEST(RtabmapTest, DetectMoreLoopClosuresInParallelChecksAgainOneByOneLoopClosuresInvalidTogether)
+{
+	// Odometry drifts by 0.8 m only on the last step (N8->N9). (1,9) and
 	// (2,8) both say "same place": (2,8) agrees with odometry, (1,9) alone
 	// spreads the drift over the whole loop, but together the drift is
 	// constrained on the small loop 1-2-8-9, making a too large error.
 	const std::vector<PathNode> path = {
 		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
-		{3,0,25}, {2,0,26}, {1,0,21}, {0,0.4f,20}};
+		{3,0,25}, {2,0,26}, {1,0,21}, {0,0.8f,20}};
 	ParametersMap params = detectMoreLoopClosuresParams();
-	// Alone, the max error ratio is ~0.2, together ~1.6
 	params[Parameters::kRGBDOptimizeMaxError()] = "1";
-
-	// Sequentially, (1,9) is checked first and accepted, then (2,8) is
-	// rejected with (1,9) already in the graph.
+	for(int optimizer : availableGraphOptimizers())
 	{
-		Rtabmap rtabmap;
-		rtabmap.init(params);
-		processPath(rtabmap, path);
-		EXPECT_EQ(1, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1));
-		EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}}), loopClosuresOf(rtabmap, (int)path.size()));
-		rtabmap.close(false);
-	}
-	// In the same batch, both are valid individually but not together: we
-	// cannot know which one is wrong, so both are rejected.
-	{
-		Rtabmap rtabmap;
-		rtabmap.init(params);
-		processPath(rtabmap, path);
-		EXPECT_EQ(0, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 2));
-		EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
-		rtabmap.close(false);
+		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
+		// Sequentially, (1,9) is checked first and accepted, then (2,8) is
+		// rejected with (1,9) already in the graph.
+		const std::set<std::pair<int, int> > sequential = detectOnPath(path, params, optimizer, 1, 1.5f);
+		EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}}), sequential);
+		// In parallel, they are in the same batch, valid individually but not
+		// together: they are checked again one by one, giving the same result.
+		EXPECT_EQ(sequential, detectOnPath(path, params, optimizer, 2, 1.5f));
 	}
 }
 
@@ -4104,30 +4126,19 @@ TEST(RtabmapTest, DetectMoreLoopClosuresInParallelRechecksCandidatesRejectedBeca
 	// of them.
 	const std::vector<PathNode> path = {
 		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
-		{3,0,23}, {2,0,26}, {1,0,21}, {0,0.4f,20}};
+		{3,0,23}, {2,0,26}, {1,0,21}, {0,0.8f,20}};
 	ParametersMap params = detectMoreLoopClosuresParams();
 	params[Parameters::kRGBDOptimizeMaxError()] = "1";
-
-	// Sequentially: (1,9) accepted, (2,8) rejected with (1,9), (4,6) accepted.
+	for(int optimizer : availableGraphOptimizers())
 	{
-		Rtabmap rtabmap;
-		rtabmap.init(params);
-		processPath(rtabmap, path);
-		EXPECT_EQ(2, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1));
-		EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {4,6}}), loopClosuresOf(rtabmap, (int)path.size()));
-		rtabmap.close(false);
-	}
-	// With 2 threads: (1,9) and (2,8) pass in the same batch and are not
-	// verified together yet. (4,6) is validated with both of them in the graph
-	// and fails. That is ambiguous, so (1,9) and (2,8) are validated together,
-	// are rejected, and (4,6) is checked again without them.
-	{
-		Rtabmap rtabmap;
-		rtabmap.init(params);
-		processPath(rtabmap, path);
-		EXPECT_EQ(1, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 2));
-		EXPECT_EQ((std::set<std::pair<int, int> >{{4,6}}), loopClosuresOf(rtabmap, (int)path.size()));
-		rtabmap.close(false);
+		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
+		// Sequentially: (1,9) accepted, (2,8) rejected with (1,9), (4,6) accepted.
+		const std::set<std::pair<int, int> > sequential = detectOnPath(path, params, optimizer, 1, 1.5f);
+		EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {4,6}}), sequential);
+		// With 2 threads, depending on the timing, (4,6) can be validated with
+		// (1,9) and (2,8) not verified together yet in the graph (then checked
+		// again after them), or be in their batch: same result.
+		EXPECT_EQ(sequential, detectOnPath(path, params, optimizer, 2, 1.5f));
 	}
 }
 
@@ -4138,30 +4149,19 @@ TEST(RtabmapTest, DetectMoreLoopClosuresInParallelReplacesFailedRegistrationsInT
 	// on N7->N8 only), (4,6) fails registration.
 	const std::vector<PathNode> path = {
 		{-1,0,27}, {0,0,20}, {1,0,21}, {2,0,22}, {3,0,23},
-		{2,0,24}, {1,0,21}, {0,0.4f,20}, {-1,0.4f,29}};
+		{2,0,24}, {1,0,21}, {0,0.8f,20}, {-1,0.8f,29}};
 	ParametersMap params = detectMoreLoopClosuresParams();
 	params[Parameters::kRGBDOptimizeMaxError()] = "1";
-
-	// Sequentially: (2,8) accepted, then (3,7) rejected with (2,8) in the graph.
+	for(int optimizer : availableGraphOptimizers())
 	{
-		Rtabmap rtabmap;
-		rtabmap.init(params);
-		processPath(rtabmap, path);
-		EXPECT_EQ(1, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1));
-		EXPECT_EQ((std::set<std::pair<int, int> >{{2,8}}), loopClosuresOf(rtabmap, (int)path.size()));
-		rtabmap.close(false);
-	}
-	// With 2 threads: the thread whose registration of (1,9) failed picks
-	// (3,7) in the same batch as (2,8), instead of leaving it for the next
-	// batch. Both are then validated against the same graph, pass, and are
-	// rejected together.
-	{
-		Rtabmap rtabmap;
-		rtabmap.init(params);
-		processPath(rtabmap, path);
-		EXPECT_EQ(0, rtabmap.detectMoreLoopClosures(1.0f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 2));
-		EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
-		rtabmap.close(false);
+		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
+		// Sequentially: (2,8) accepted, then (3,7) rejected with (2,8) in the graph.
+		const std::set<std::pair<int, int> > sequential = detectOnPath(path, params, optimizer, 1, 1.5f);
+		EXPECT_EQ((std::set<std::pair<int, int> >{{2,8}}), sequential);
+		// With 2 threads, the thread whose registration of (1,9) failed picks
+		// (3,7) in the same batch as (2,8): both pass, are invalid together,
+		// and are checked again one by one, giving the same result.
+		EXPECT_EQ(sequential, detectOnPath(path, params, optimizer, 2, 1.5f));
 	}
 }
 
@@ -4181,6 +4181,10 @@ public:
 
 TEST(RtabmapTest, DetectMoreLoopClosuresValidatesFromTheCurrentOptimizedGraph)
 {
+	if(Parameters::defaultOptimizerStrategy() == Optimizer::kTypeTORO)
+	{
+		GTEST_SKIP() << "TORO's iterations are not comparable (built without g2o, GTSAM and Ceres)";
+	}
 	// Out and back in a corridor, with the odometry of the return drifting by
 	// 90 deg in yaw. Once (1,9) and (3,7) are added, the optimized graph
 	// corrects the drift, but poses recomputed by chaining the links (odometry
