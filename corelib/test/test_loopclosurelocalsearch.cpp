@@ -105,6 +105,7 @@ std::vector<int> availableOptimizers()
 struct Result
 {
 	int returned = 0;
+	bool canceled = false;
 	std::list<Link> loopClosures;
 	std::map<int, Transform> optimizedPoses;
 	std::set<std::pair<int, int> > registered;
@@ -124,7 +125,7 @@ Result search(
 		const Scenario & s,
 		int optimizerType,
 		const LoopClosureLocalSearch::Options & options,
-		const LoopClosureLocalSearch::CandidateFilter & filter = LoopClosureLocalSearch::CandidateFilter(),
+		const LoopClosureLocalSearch::CandidateFilterCallback & filter = LoopClosureLocalSearch::CandidateFilterCallback(),
 		const ProgressState * state = 0,
 		const std::map<std::pair<int, int>, Transform> & wrongRegistrations = std::map<std::pair<int, int>, Transform>())
 {
@@ -134,7 +135,7 @@ Result search(
 	LoopClosureLocalSearch search(
 			params,
 			options,
-			[&s](int id) {
+			[&s](int id, bool, bool) {
 				return Signature(id, s.mapIds.at(id), 0);
 			},
 			[&](Signature & from, Signature & to, const Transform &, RegistrationInfo * info) {
@@ -158,9 +159,10 @@ Result search(
 			});
 	if(filter)
 	{
-		search.setCandidateFilter(filter, "test filter");
+		search.setCandidateFilterCallback(filter, "test filter");
 	}
 	result.returned = search.detect(s.poses, s.links, s.mapIds, state, result.loopClosures, result.optimizedPoses);
+	result.canceled = search.canceled();
 	return result;
 }
 
@@ -263,29 +265,77 @@ TEST(LoopClosureLocalSearchTest, RejectsWrongRegistrations)
 		for(int threads : {1, 4})
 		{
 			SCOPED_TRACE(uFormat("optimizer=%d threads=%d", optimizer, threads));
-			Result r = search(s, optimizer, defaultOptions(threads), LoopClosureLocalSearch::CandidateFilter(), 0, wrong);
+			Result r = search(s, optimizer, defaultOptions(threads), LoopClosureLocalSearch::CandidateFilterCallback(), 0, wrong);
 			EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {3,7}, {4,6}}), r.pairs());
 		}
 	}
 }
 
-TEST(LoopClosureLocalSearchTest, CancelKeepsTheLoopClosuresOnlyIfAsked)
+TEST(LoopClosureLocalSearchTest, CancelReturnsTheLoopClosuresFoundSoFar)
 {
+	// Canceled at the first loop closure added: the ones found so far are
+	// returned, the caller decides to keep them or not
 	const Scenario s = makeScenario();
 	CancelState cancel;
 	for(int optimizer : availableOptimizers())
 	{
 		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
-		LoopClosureLocalSearch::Options options = defaultOptions();
-		Result r = search(s, optimizer, options, LoopClosureLocalSearch::CandidateFilter(), &cancel);
-		EXPECT_EQ(-1, r.returned);
-		EXPECT_TRUE(r.loopClosures.empty());
-
-		// Canceled at the first loop closure added
-		options.keepLoopClosuresOnCancel = true;
-		r = search(s, optimizer, options, LoopClosureLocalSearch::CandidateFilter(), &cancel);
+		Result r = search(s, optimizer, defaultOptions(), LoopClosureLocalSearch::CandidateFilterCallback(), &cancel);
+		EXPECT_TRUE(r.canceled);
 		EXPECT_GE(r.returned, 1);
 		EXPECT_EQ(r.returned, (int)r.loopClosures.size());
 		EXPECT_LT(r.returned, 4);
+		for(const std::pair<int, int> & pair : r.pairs())
+		{
+			EXPECT_EQ(1u, kExpected.count(pair)) << pair.first << "->" << pair.second;
+		}
+
+		r = search(s, optimizer, defaultOptions());
+		EXPECT_FALSE(r.canceled);
+	}
+}
+
+TEST(LoopClosureLocalSearchTest, NodeLoaderLoadsTheDataRequiredByTheRegistration)
+{
+	// Expected (withScan, withWords) for each registration approach
+	struct Case
+	{
+		int strategy;
+		bool proximityBySpace;
+		bool reextractFeatures;
+		bool scan;
+		bool words;
+	};
+	const std::vector<Case> cases = {
+		{0, true, false, false, true},  // visual: features
+		{1, true, false, true, false},  // ICP with guess: scan only
+		{1, false, false, true, true},  // ICP without guess: features for the guess
+		{2, true, false, true, true},   // visual + ICP: both
+		{0, true, true, false, false}}; // visual, features re-extracted (from images)
+	const Scenario s = makeScenario();
+	for(const Case & k : cases)
+	{
+		SCOPED_TRACE(uFormat("Reg/Strategy=%d RGBD/ProximityBySpace=%d RGBD/LoopClosureReextractFeatures=%d", k.strategy, k.proximityBySpace?1:0, k.reextractFeatures?1:0));
+		ParametersMap params;
+		params[Parameters::kRegStrategy()] = uNumber2Str(k.strategy);
+		params[Parameters::kRGBDProximityBySpace()] = uBool2Str(k.proximityBySpace);
+		params[Parameters::kRGBDLoopClosureReextractFeatures()] = uBool2Str(k.reextractFeatures);
+		std::set<std::pair<bool, bool> > requested;
+		UMutex mutex;
+		LoopClosureLocalSearch search(
+				params,
+				defaultOptions(),
+				[&](int id, bool withScan, bool withWords) {
+					UScopeMutex lock(mutex);
+					requested.insert(std::make_pair(withScan, withWords));
+					return Signature(id, s.mapIds.at(id), 0);
+				},
+				[](Signature &, Signature &, const Transform &, RegistrationInfo *) {
+					return Transform(); // not reached if the nodes miss the data required
+				});
+		std::list<Link> loopClosures;
+		std::map<int, Transform> optimizedPoses;
+		search.detect(s.poses, s.links, s.mapIds, 0, loopClosures, optimizedPoses);
+		EXPECT_EQ((std::set<std::pair<bool, bool> >{{k.scan, k.words}}), requested);
 	}
 }

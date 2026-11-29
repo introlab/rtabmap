@@ -6631,25 +6631,24 @@ int Rtabmap::detectMoreLoopClosures(
 	options.toFromMapId = toFromMapId;
 	options.fromNodeId = fromNodeId;
 	options.toNodeId = toNodeId;
-	options.keepLoopClosuresOnCancel = keepLoopClosuresOnCancel;
 	options.threads = threads;
 	options.cacheSizeMB = cacheSizeMB;
 	LoopClosureLocalSearch search(
 			_parameters,
 			options,
-			[this](int id) {
-				return getSignatureCopy(id, false, true, false, false, true, false);
+			[this](int id, bool withScan, bool withWords) {
+				return getSignatureCopy(id, false, withScan, false, false, withWords, false);
 			},
 			[this](Signature & from, Signature & to, const Transform & guess, RegistrationInfo * info) {
 				return _memory->computeTransform(from, to, guess, info);
 			});
-	search.setInformationFromCovariance([this](const cv::Mat & covariance) {
+	search.setInformationCallback([this](const cv::Mat & covariance) {
 		return getInformation(covariance);
 	});
 	if(_memory->getMaxStMemSize() > 1)
 	{
 		// Ignore the nodes close to each other in the graph (in the same STM)
-		search.setCandidateFilter([this](int from, int to) {
+		search.setCandidateFilterCallback([this](int from, int to) {
 				if(abs(from - to) < _memory->getMaxStMemSize())
 				{
 					return false;
@@ -6664,6 +6663,15 @@ int Rtabmap::detectMoreLoopClosures(
 	if(search.detect(poses, links, mapIds, processState, loopClosuresAdded, poses) < 0)
 	{
 		return -1;
+	}
+	if(search.canceled())
+	{
+		if(!keepLoopClosuresOnCancel)
+		{
+			UWARN("Detection canceled, the %d loop closures detected are not kept.", (int)loopClosuresAdded.size());
+			return -1;
+		}
+		UWARN("Detection canceled, keeping the %d loop closures detected so far.", (int)loopClosuresAdded.size());
 	}
 
 	if(dryRun)
