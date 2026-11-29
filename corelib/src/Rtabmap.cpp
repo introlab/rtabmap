@@ -7658,18 +7658,133 @@ std::string Rtabmap::checkGraphErrors(
 	return "";
 }
 
-int Rtabmap::addLoopClosures(const std::list<Link> & loopClosures)
+int Rtabmap::addLoopClosures(const std::list<Link> & loopClosuresIn)
 {
 	if(!_rgbdSlamMode || !_memory || !_memory->isIncremental())
 	{
 		UERROR("Loop closures can be added only in RGB-D SLAM mapping mode.");
 		return -1;
 	}
+
+	// Ignore duplicates (same nodes in either direction), and links between
+	// nodes already linked
+	std::list<Link> loopClosures;
+	std::set<std::pair<int, int> > pairs;
+	for(std::list<Link>::const_iterator iter=loopClosuresIn.begin(); iter!=loopClosuresIn.end(); ++iter)
+	{
+		std::pair<int, int> pair(std::min(iter->from(), iter->to()), std::max(iter->from(), iter->to()));
+		if(!pairs.insert(pair).second)
+		{
+			UWARN("Loop closure %d->%d: duplicate of a previous link between the same nodes, ignored.", iter->from(), iter->to());
+		}
+		else if(uContains(_memory->getLinks(iter->from(), true), iter->to()))
+		{
+			UWARN("Loop closure %d->%d: nodes are already linked, ignored.", iter->from(), iter->to());
+		}
+		else
+		{
+			loopClosures.push_back(*iter);
+		}
+	}
 	if(loopClosures.empty())
 	{
 		return 0;
 	}
-	return addLoopClosuresToMap(loopClosures, _optimizedPoses);
+
+	// Validate the loop closures before adding them (links to nodes in LTM are
+	// saved directly in the database): optimize the graph with them, and check
+	// its errors. If they all link nodes of the current local optimized graph,
+	// that graph is enough, otherwise the global graph is used.
+	bool inLocalGraph = true;
+	for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end() && inLocalGraph; ++iter)
+	{
+		inLocalGraph = uContains(_optimizedPoses, iter->from()) && uContains(_optimizedPoses, iter->to());
+	}
+	std::map<int, Transform> poses;
+	std::multimap<int, Link> links;
+	std::map<int, Transform> guess; // optimized poses to start from
+	if(inLocalGraph)
+	{
+		poses = _optimizedPoses;
+		links = _constraints;
+		guess = poses;
+	}
+	else
+	{
+		// Global graph: the nodes connected to the last node
+		this->getGraph(poses, links, true, true);
+		guess = poses;
+		// The new links may connect other maps not linked to it (e.g., an old
+		// session in LTM): add their graph from the memory/database
+		for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end(); ++iter)
+		{
+			int ids[2] = {iter->from(), iter->to()};
+			for(int i=0; i<2; ++i)
+			{
+				if(!uContains(poses, ids[i]) && _memory->getSignature(ids[i]) == 0 && !_memory->isInLTM(ids[i]))
+				{
+					continue; // unknown node, rejected below
+				}
+				if(!uContains(poses, ids[i]))
+				{
+					std::map<int, int> neighbors = _memory->getNeighborsId(ids[i], 0, -1, true);
+					std::map<int, Transform> otherPoses;
+					std::multimap<int, Link> otherLinks;
+					_memory->getMetricConstraints(uKeysSet(neighbors), otherPoses, otherLinks, true);
+					UDEBUG("Loop closure %d->%d: added %d nodes connected to %d to the global graph",
+							iter->from(), iter->to(), (int)otherPoses.size(), ids[i]);
+					poses.insert(otherPoses.begin(), otherPoses.end());
+					links.insert(otherLinks.begin(), otherLinks.end());
+				}
+			}
+		}
+	}
+	for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end(); ++iter)
+	{
+		if(!uContains(poses, iter->from()) || !uContains(poses, iter->to()))
+		{
+			UERROR("Loop closure %d->%d: node(s) not in the %s graph, no loop closures added.",
+					iter->from(), iter->to(), inLocalGraph?"local":"global");
+			return -1;
+		}
+		links.insert(std::make_pair(iter->from(), *iter));
+	}
+	if(poses.lower_bound(1) == poses.end())
+	{
+		UERROR("No nodes in the graph, no loop closures added.");
+		return -1;
+	}
+	int rootId = _optimizeFromGraphEnd?poses.rbegin()->first:poses.lower_bound(1)->first;
+	std::map<int, Transform> optimizedPoses;
+	std::multimap<int, Link> linksOut;
+	_graphOptimizer->getConnectedGraph(rootId, poses, links, optimizedPoses, linksOut);
+	// Start from the current optimized graph instead of the poses chained from the links
+	for(std::map<int, Transform>::iterator iter=optimizedPoses.begin(); iter!=optimizedPoses.end(); ++iter)
+	{
+		std::map<int, Transform>::const_iterator jter = guess.find(iter->first);
+		if(jter != guess.end())
+		{
+			iter->second = jter->second;
+		}
+	}
+	for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end(); ++iter)
+	{
+		if(graph::findLink(linksOut, iter->from(), iter->to()) == linksOut.end())
+		{
+			UERROR("Loop closure %d->%d is not connected to the %s graph (root %d), no loop closures added.",
+					iter->from(), iter->to(), inLocalGraph?"local":"global", rootId);
+			return -1;
+		}
+	}
+	optimizedPoses = _graphOptimizer->optimize(rootId, optimizedPoses, linksOut);
+	std::string rejection = optimizedPoses.empty()?"graph optimization has failed!":checkGraphErrors(_graphOptimizer, optimizedPoses, linksOut);
+	if(!rejection.empty())
+	{
+		UERROR("Validating the %d loop closures with the %s graph: %s No loop closures added.",
+				(int)loopClosures.size(), inLocalGraph?"local":"global", rejection.c_str());
+		return -1;
+	}
+	return addLoopClosuresToMap(loopClosures, optimizedPoses);
 }
 
 int Rtabmap::addLoopClosuresToMap(const std::list<Link> & loopClosures, const std::map<int, Transform> & guessPoses)

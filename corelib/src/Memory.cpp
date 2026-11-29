@@ -4316,20 +4316,30 @@ bool Memory::addLink(const Link & link, bool addInDatabase)
 		}
 		return false;
 	}
+	else if(!_dbDriver)
+	{
+		UERROR("from=%d, to=%d, Signature(s) not found in working/st memories and no database", link.from(), link.to());
+		return false;
+	}
 	else if(fromS)
 	{
+		// Nodes transferred to LTM may still be in the database trash: save them
+		// first, so that they don't overwrite (or hide) the links added below.
+		_dbDriver->emptyTrashes();
 		UDEBUG("Add link between %d and %d (db)", link.from(), link.to());
 		fromS->addLink(link);
 		_dbDriver->addLink(link.inverse());
 	}
 	else if(toS)
 	{
+		_dbDriver->emptyTrashes(); // see above
 		UDEBUG("Add link between %d (db) and %d", link.from(), link.to());
 		_dbDriver->addLink(link);
 		toS->addLink(link.inverse());
 	}
 	else
 	{
+		_dbDriver->emptyTrashes(); // see above
 		UDEBUG("Add link between %d (db) and %d (db)", link.from(), link.to());
 		_dbDriver->addLink(link);
 		_dbDriver->addLink(link.inverse());

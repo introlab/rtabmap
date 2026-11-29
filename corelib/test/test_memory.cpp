@@ -1192,6 +1192,62 @@ TEST(MemoryTest, DeleteLocationAlreadySavedNodeIsWrittenBackUnlinked)
 	UFile::erase(dbPath.c_str());
 }
 
+TEST(MemoryTest, AddLinkToNodeInTrashIsNotOverwrittenWhenTrashIsSaved)
+{
+	// A node transferred to LTM stays in the database trash until the trash is
+	// emptied (asynchronously). If its links were modified, saving it rewrites
+	// all its links in the database: a link added directly in the database to
+	// that node in the meantime (addLink() with a node in LTM) must not be lost.
+	const std::string dbPath = uniqueDbPath();
+	const cv::Mat image(8, 8, CV_8UC1, cv::Scalar(128));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	std::vector<int> ids;
+	{
+		Memory memory(defaultMemoryParams(1));
+		ASSERT_TRUE(memory.init(dbPath, true));
+		for(int i = 0; i < 4; ++i)
+		{
+			SensorData data(image);
+			ASSERT_TRUE(memory.update(data, Transform(float(i), 0.0f, 0.0f, 0, 0, 0), covariance));
+		}
+		const std::set<int> idsSet = memory.getAllSignatureIds();
+		ids.assign(idsSet.begin(), idsSet.end());
+		ASSERT_EQ(ids.size(), 4u);
+		memory.close(true);
+	}
+
+	// Reopen: the saved nodes are loaded in WM
+	Memory memory(defaultMemoryParams(1));
+	ASSERT_TRUE(memory.init(dbPath, false));
+	for(int id : ids)
+	{
+		ASSERT_TRUE(memory.isInWM(id)) << id;
+	}
+	// Modify the links of the first node, then transfer it to LTM (trash not emptied)
+	ASSERT_TRUE(memory.addLink(Link(ids[0], ids[2], Link::kUserClosure, Transform(2.0f, 0.0f, 0.0f, 0, 0, 0), covariance.inv())));
+	std::list<int> transferred = memory.forget(std::set<int>(ids.begin()+1, ids.end()));
+	ASSERT_EQ(transferred, std::list<int>(1, ids[0]));
+	ASSERT_TRUE(memory.isInLTM(ids[0]));
+
+	// Link between a node in WM and the node in LTM
+	ASSERT_TRUE(memory.addLink(Link(ids[3], ids[0], Link::kUserClosure, Transform(-3.0f, 0.0f, 0.0f, 0, 0, 0), covariance.inv()), true));
+	EXPECT_TRUE(uContains(memory.getLinks(ids[0], true), ids[3]));
+	memory.close(true);
+
+	DBDriver * driver = DBDriver::create();
+	ASSERT_TRUE(driver->openConnection(dbPath, false));
+	std::multimap<int, Link> links;
+	driver->loadLinks(ids[0], links);
+	EXPECT_TRUE(uContains(links, ids[2])); // modified link saved with the node
+	EXPECT_TRUE(uContains(links, ids[3])) << "link added while the node was in the trash was lost";
+	links.clear();
+	driver->loadLinks(ids[3], links);
+	EXPECT_TRUE(uContains(links, ids[0]));
+	driver->closeConnection(false);
+	delete driver;
+	UFile::erase(dbPath.c_str());
+}
+
 TEST_F(MemoryFixture, MoveToTrashTransfersGlobalLoopClosureWeight)
 {
 	// When a removed signature has a kGlobalClosure link to a peer and a positive

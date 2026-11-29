@@ -704,14 +704,21 @@ public:
 	 * @brief Adds loop closures to the map, e.g., the ones detected by
 	 *        @ref detectMoreLoopClosures() with dryRun=true.
 	 *
-	 * The links are added to @ref Memory (and to the database for the nodes not
-	 * in working memory), then the local graph is optimized once with them. If
-	 * that optimization fails or its errors are over @ref Parameters::kRGBDOptimizeMaxError(),
-	 * the previous optimized graph is kept (the links are still added). The saved
-	 * global occupancy grid is cleared, as the graph changed.
+	 * Duplicates (a link between the same nodes as a previous one in the list,
+	 * in either direction) and links between nodes already linked are ignored
+	 * with a warning. The other links are then validated: the current local
+	 * optimized graph (or the
+	 * global graph if some links have nodes not in it, e.g., in LTM) is optimized
+	 * with them, and its errors are checked with @ref Parameters::kRGBDOptimizeMaxError().
+	 * If the optimization fails, the errors are too large, or a link is not
+	 * connected to the graph, none of them is added. Otherwise, they are added to
+	 * @ref Memory (and to the database for the nodes not in working memory), and
+	 * the local graph is updated. The saved global occupancy grid is cleared, as
+	 * the graph changed.
 	 *
 	 * @param loopClosures The links to add.
-	 * @return The number of links added, or -1 if not in RGB-D SLAM mapping mode.
+	 * @return The number of links added, or -1 if they were rejected or not in
+	 *         RGB-D SLAM mapping mode.
 	 */
 	int addLoopClosures(const std::list<Link> & loopClosures);
 	/**

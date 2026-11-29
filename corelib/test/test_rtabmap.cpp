@@ -4279,6 +4279,198 @@ TEST(RtabmapTest, DetectMoreLoopClosuresDryRunThenAddLoopClosures)
 	rtabmap.close(false);
 }
 
+TEST(RtabmapTest, AddLoopClosuresValidatesThemWithTheLocalGraph)
+{
+	// All nodes are in the local optimized graph: the links are validated by
+	// re-optimizing it with them, all or nothing.
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,23}, {2,0,22}, {1,0,21}, {0,0,20}};
+	ParametersMap params = detectMoreLoopClosuresParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "3";
+	Rtabmap rtabmap;
+	rtabmap.init(params);
+	processPath(rtabmap, path);
+	std::list<Link> loopClosures;
+	ASSERT_EQ(4, rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1, true, 0, &loopClosures));
+	const std::map<int, Transform> posesBefore = rtabmap.getLocalOptimizedPoses();
+	ASSERT_EQ(path.size(), posesBefore.size());
+
+	// A wrong one (N5 is 2 m away from N1, not at the same place) with good ones: none added
+	std::list<Link> withWrong = loopClosures;
+	withWrong.push_back(Link(1, 5, Link::kUserClosure, Transform::getIdentity(), cv::Mat::eye(6, 6, CV_64FC1) * 100.0));
+	EXPECT_EQ(-1, rtabmap.addLoopClosures(withWrong));
+	EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
+	const std::map<int, Transform> & posesAfterRejection = rtabmap.getLocalOptimizedPoses();
+	ASSERT_EQ(posesBefore.size(), posesAfterRejection.size());
+	for(const auto & kv : posesBefore)
+	{
+		EXPECT_EQ(kv.second.prettyPrint(), posesAfterRejection.at(kv.first).prettyPrint()) << "node " << kv.first;
+	}
+
+	// The good ones: added
+	EXPECT_EQ(4, rtabmap.addLoopClosures(loopClosures));
+	EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {2,8}, {3,7}, {4,6}}), loopClosuresOf(rtabmap, (int)path.size()));
+	rtabmap.close(false);
+}
+
+TEST(RtabmapTest, AddLoopClosuresIgnoresDuplicates)
+{
+	// Links given twice (either direction) or between nodes already linked are
+	// ignored with a warning, not optimized twice or saved twice.
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,23}, {2,0,22}, {1,0,21}, {0,0,20}};
+	ParametersMap params = detectMoreLoopClosuresParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "3";
+	Rtabmap rtabmap;
+	rtabmap.init(params);
+	processPath(rtabmap, path);
+	std::list<Link> loopClosures;
+	ASSERT_EQ(4, rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1, true, 0, &loopClosures));
+	ASSERT_FALSE(loopClosures.empty());
+
+	// Each link twice: the same, and the inverse (with a wrong transform, to
+	// make sure the duplicate is not used)
+	std::list<Link> withDuplicates = loopClosures;
+	withDuplicates.push_back(loopClosures.front());
+	Link inverse = loopClosures.back().inverse();
+	inverse.setTransform(Transform(5.0f, 0, 0, 0, 0, 0));
+	withDuplicates.push_back(inverse);
+	EXPECT_EQ((int)loopClosures.size(), rtabmap.addLoopClosures(withDuplicates));
+	EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {2,8}, {3,7}, {4,6}}), loopClosuresOf(rtabmap, (int)path.size()));
+	for(const Link & link : loopClosures)
+	{
+		EXPECT_EQ(link.transform().prettyPrint(), rtabmap.getMemory()->getLinks(link.from()).find(link.to())->second.transform().prettyPrint());
+	}
+
+	// Already linked: nothing added
+	EXPECT_EQ(0, rtabmap.addLoopClosures(loopClosures));
+	std::list<Link> inverses;
+	for(const Link & link : loopClosures)
+	{
+		inverses.push_back(link.inverse());
+	}
+	EXPECT_EQ(0, rtabmap.addLoopClosures(inverses));
+	rtabmap.close(false);
+}
+
+TEST(RtabmapTest, AddLoopClosuresValidatesThemWithTheGlobalGraph)
+{
+	// Nodes not in the local optimized graph (here empty: database reopened
+	// without its optimized graph): the links are validated with the global graph.
+	const std::string dbPath = uniqueDbPath();
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,23}, {2,0,22}, {1,0,21}, {0,0,20}};
+	ParametersMap params = detectMoreLoopClosuresParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "3";
+	std::list<Link> loopClosures;
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params, dbPath);
+		processPath(rtabmap, path);
+		ASSERT_EQ(4, rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1, true, 0, &loopClosures));
+		rtabmap.close(true);
+	}
+	{
+		DBDriver * driver = DBDriver::create();
+		ASSERT_TRUE(driver->openConnection(dbPath, false));
+		driver->saveOptimizedPoses(std::map<int, Transform>(), Transform());
+		driver->closeConnection(true);
+		delete driver;
+	}
+
+	Rtabmap rtabmap;
+	rtabmap.init(params, dbPath);
+	ASSERT_TRUE(rtabmap.getLocalOptimizedPoses().empty());
+
+	// Wrong one (N5 is 2 m away from N1): rejected
+	EXPECT_EQ(-1, rtabmap.addLoopClosures(std::list<Link>(1, Link(1, 5, Link::kUserClosure, Transform::getIdentity(), cv::Mat::eye(6, 6, CV_64FC1) * 100.0))));
+	EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
+
+	// The good ones: added, and the local graph updated with all nodes
+	EXPECT_EQ(4, rtabmap.addLoopClosures(loopClosures));
+	EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {2,8}, {3,7}, {4,6}}), loopClosuresOf(rtabmap, (int)path.size()));
+	EXPECT_EQ(path.size(), rtabmap.getLocalOptimizedPoses().size());
+	rtabmap.close(false);
+	UFile::erase(dbPath);
+}
+
+TEST(RtabmapTest, AddLoopClosuresConnectsAnOldMapInLTM)
+{
+	// Session A in a first run. In a second run, session B (a new map, far
+	// from A, not linked to it) with memory management: A's nodes are
+	// transferred to LTM. Links connecting them must be validated with A's
+	// graph, from the database.
+	const std::string dbPath = uniqueDbPath();
+	ParametersMap params = detectMoreLoopClosuresParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "3";
+	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	std::vector<int> sessionA, sessionB;
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params, dbPath);
+		for(int i=0; i<5; ++i)
+		{
+			ASSERT_TRUE(rtabmap.process(makeFeaturesData(i+1, 20+i), Transform(0.01f+i, 0, 0, 0, 0, 0), cov));
+			sessionA.push_back(rtabmap.getLastLocationId());
+		}
+		rtabmap.close(true);
+	}
+
+	params[Parameters::kRtabmapMemoryThr()] = "2"; // transfer the oldest nodes to LTM
+	// B restarts where A ended: don't keep A's nodes in WM as nodes around the robot
+	params[Parameters::kRGBDLocalRadius()] = "0.1";
+	Rtabmap rtabmap;
+	rtabmap.init(params, dbPath);
+	// B's nodes have no features: without loop closure hypotheses, no A nodes are
+	// retrieved or immunized from transfer around a hypothesis
+	for(int i=0; i<20; ++i)
+	{
+		SensorData data;
+		data.setId(10+i);
+		data.setStamp(10+i);
+		ASSERT_TRUE(rtabmap.process(data, Transform(0.01f+i, 100.0f, 0, 0, 0, 0), cov));
+		sessionB.push_back(rtabmap.getLastLocationId());
+	}
+	for(int id : sessionA)
+	{
+		ASSERT_TRUE(rtabmap.getMemory()->isInLTM(id)) << "node " << id << " of session A should be in LTM";
+	}
+	ASSERT_TRUE(rtabmap.getMemory()->getSignature(sessionB.back()) != 0); // in STM
+	ASSERT_NE(rtabmap.getMemory()->getMapId(sessionA[0], true), rtabmap.getMemory()->getMapId(sessionB[0], true));
+	const cv::Mat inf = cv::Mat::eye(6, 6, CV_64FC1) * 100.0;
+	const int b1 = sessionB.back();
+	const int b2 = sessionB[sessionB.size()-2];
+	ASSERT_TRUE(rtabmap.getMemory()->getSignature(b2) != 0);
+
+	// Two links between A and B that don't agree (2 m apart): rejected, nothing added
+	std::list<Link> inconsistent;
+	inconsistent.push_back(Link(b1, sessionA[2], Link::kUserClosure, Transform(1.0f, 0, 0, 0, 0, 0), inf));
+	inconsistent.push_back(Link(b2, sessionA[3], Link::kUserClosure, Transform(-1.0f, 0, 0, 0, 0, 0), inf));
+	EXPECT_EQ(-1, rtabmap.addLoopClosures(inconsistent));
+	std::multimap<int, Link> linksOfA = rtabmap.getMemory()->getLinks(sessionA[2], true, true);
+	EXPECT_FALSE(uContains(linksOfA, b1)); // links keyed by their "to" id
+
+	// One link: accepted, saved in the database for the node in LTM
+	EXPECT_EQ(1, rtabmap.addLoopClosures(std::list<Link>(1, Link(b1, sessionA[2], Link::kUserClosure, Transform(1.0f, 0, 0, 0, 0, 0), inf))));
+	linksOfA = rtabmap.getMemory()->getLinks(sessionA[2], true, true);
+	EXPECT_TRUE(uContains(linksOfA, b1));
+	rtabmap.close(true);
+	{
+		DBDriver * driver = DBDriver::create();
+		ASSERT_TRUE(driver->openConnection(dbPath, false));
+		std::multimap<int, Link> links;
+		driver->getAllLinks(links, true, true);
+		EXPECT_TRUE(graph::findLink(links, sessionA[2], b1, false) != links.end());
+		EXPECT_TRUE(graph::findLink(links, b1, sessionA[2], false) != links.end());
+		driver->closeConnection(false);
+		delete driver;
+	}
+	UFile::erase(dbPath);
+}
+
 TEST(RtabmapTest, DetectMoreLoopClosuresDryRunDoesNotAddLoopClosures)
 {
 	const std::string dbPath = uniqueDbPath();
