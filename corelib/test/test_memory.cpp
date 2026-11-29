@@ -1248,6 +1248,60 @@ TEST(MemoryTest, AddLinkToNodeInTrashIsNotOverwrittenWhenTrashIsSaved)
 	UFile::erase(dbPath.c_str());
 }
 
+TEST(MemoryTest, AddLinkToNodeInLtmIsSavedInLocalizationMode)
+{
+	// In localization mode, a link between a node of the map in WM and one in
+	// LTM is saved in both directions: directly in the database for the node in
+	// LTM, and at close for the node in WM. Virtual links (temporary) are refused.
+	const std::string dbPath = uniqueDbPath();
+	const cv::Mat image(8, 8, CV_8UC1, cv::Scalar(128));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	std::vector<int> ids;
+	{
+		Memory memory(defaultMemoryParams(1));
+		ASSERT_TRUE(memory.init(dbPath, true));
+		for(int i = 0; i < 4; ++i)
+		{
+			SensorData data(image);
+			ASSERT_TRUE(memory.update(data, Transform(float(i), 0.0f, 0.0f, 0, 0, 0), covariance));
+		}
+		const std::set<int> idsSet = memory.getAllSignatureIds();
+		ids.assign(idsSet.begin(), idsSet.end());
+		ASSERT_EQ(ids.size(), 4u);
+		memory.close(true);
+	}
+
+	ParametersMap params = defaultMemoryParams(1);
+	params[Parameters::kMemIncrementalMemory()] = "false";
+	Memory memory(params);
+	ASSERT_TRUE(memory.init(dbPath, false));
+	ASSERT_FALSE(memory.isIncremental());
+	ASSERT_FALSE(memory.isReadOnly());
+	std::list<int> transferred = memory.forget(std::set<int>(ids.begin()+1, ids.end()));
+	ASSERT_EQ(transferred, std::list<int>(1, ids[0]));
+	ASSERT_TRUE(memory.isInLTM(ids[0]));
+	ASSERT_TRUE(memory.getSignature(ids[3]) != 0);
+
+	EXPECT_FALSE(memory.addLink(Link(ids[3], ids[0], Link::kVirtualClosure, Transform(-3.0f, 0.0f, 0.0f, 0, 0, 0), covariance.inv()), true));
+	ASSERT_TRUE(memory.addLink(Link(ids[3], ids[0], Link::kUserClosure, Transform(-3.0f, 0.0f, 0.0f, 0, 0, 0), covariance.inv()), true));
+	memory.close(true);
+
+	DBDriver * driver = DBDriver::create();
+	ASSERT_TRUE(driver->openConnection(dbPath, false));
+	std::multimap<int, Link> links;
+	driver->loadLinks(ids[0], links);
+	ASSERT_TRUE(uContains(links, ids[3]));
+	EXPECT_EQ(Link::kUserClosure, links.find(ids[3])->second.type());
+	links.clear();
+	driver->loadLinks(ids[3], links);
+	ASSERT_TRUE(uContains(links, ids[0])) << "link of the node in WM not saved";
+	EXPECT_EQ(Link::kUserClosure, links.find(ids[0])->second.type());
+	EXPECT_EQ(1u, links.count(ids[0]));
+	driver->closeConnection(false);
+	delete driver;
+	UFile::erase(dbPath.c_str());
+}
+
 TEST_F(MemoryFixture, MoveToTrashTransfersGlobalLoopClosureWeight)
 {
 	// When a removed signature has a kGlobalClosure link to a peer and a positive

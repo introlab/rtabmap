@@ -4316,8 +4316,8 @@ TEST(RtabmapTest, AddLoopClosuresValidatesThemWithTheLocalGraph)
 
 TEST(RtabmapTest, AddLoopClosuresIgnoresDuplicates)
 {
-	// Links given twice (either direction) or between nodes already linked are
-	// ignored with a warning, not optimized twice or saved twice.
+	// Links given twice (either direction), between nodes already linked, or
+	// virtual are ignored with a warning, not optimized twice or saved.
 	const std::vector<PathNode> path = {
 		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
 		{3,0,23}, {2,0,22}, {1,0,21}, {0,0,20}};
@@ -4337,6 +4337,8 @@ TEST(RtabmapTest, AddLoopClosuresIgnoresDuplicates)
 	Link inverse = loopClosures.back().inverse();
 	inverse.setTransform(Transform(5.0f, 0, 0, 0, 0, 0));
 	withDuplicates.push_back(inverse);
+	// and a virtual link (temporary)
+	withDuplicates.push_back(Link(1, 5, Link::kVirtualClosure, Transform(4.0f, 0, 0, 0, 0, 0), cv::Mat::eye(6, 6, CV_64FC1) * 100.0));
 	EXPECT_EQ((int)loopClosures.size(), rtabmap.addLoopClosures(withDuplicates));
 	EXPECT_EQ((std::set<std::pair<int, int> >{{1,9}, {2,8}, {3,7}, {4,6}}), loopClosuresOf(rtabmap, (int)path.size()));
 	for(const Link & link : loopClosures)
@@ -4353,6 +4355,91 @@ TEST(RtabmapTest, AddLoopClosuresIgnoresDuplicates)
 	}
 	EXPECT_EQ(0, rtabmap.addLoopClosures(inverses));
 	rtabmap.close(false);
+}
+
+TEST(RtabmapTest, AddLoopClosuresInLocalizationMode)
+{
+	// In localization mode, links between nodes of the map are validated, added
+	// and saved in the database, unless it is read-only. Links with the temporary
+	// localization nodes are refused.
+	const std::string dbPath = uniqueDbPath();
+	const std::vector<PathNode> path = {
+		{0,0,20}, {1,0,21}, {2,0,22}, {3,0,23}, {4,0,24},
+		{3,0,23}, {2,0,22}, {1,0,21}, {0,0,20}};
+	const std::set<std::pair<int, int> > expected = {{1,9}, {2,8}, {3,7}, {4,6}};
+	ParametersMap params = detectMoreLoopClosuresParams();
+	params[Parameters::kRGBDOptimizeMaxError()] = "3";
+	std::list<Link> loopClosures;
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params, dbPath);
+		processPath(rtabmap, path);
+		ASSERT_EQ(4, rtabmap.detectMoreLoopClosures(0.5f, M_PI/6.0f, 1, true, false, 0, 0.0f, -1, 0, 0, false, 1, true, 0, &loopClosures));
+		rtabmap.close(true);
+	}
+	ASSERT_EQ(4u, loopClosures.size());
+	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const cv::Mat inf = cv::Mat::eye(6, 6, CV_64FC1) * 100.0;
+	params[Parameters::kMemIncrementalMemory()] = "false";
+
+	{
+		SCOPED_TRACE("read-only");
+		ParametersMap readOnlyParams = params;
+		readOnlyParams[Parameters::kMemLocalizationReadOnly()] = "true";
+		Rtabmap rtabmap;
+		rtabmap.init(readOnlyParams, dbPath);
+		ASSERT_TRUE(rtabmap.process(makeFeaturesData(100, 22), Transform(2.01f, 0.1f, 0, 0, 0, 0), cov));
+		EXPECT_EQ(-1, rtabmap.addLoopClosures(loopClosures));
+		EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
+		rtabmap.close(true);
+	}
+
+	params[Parameters::kMemLocalizationReadOnly()] = "false";
+	// The temporary localization nodes are also saved in the database (unlinked)
+	params[Parameters::kMemLocalizationDataSaved()] = "true";
+	{
+		Rtabmap rtabmap;
+		rtabmap.init(params, dbPath);
+		ASSERT_TRUE(rtabmap.process(makeFeaturesData(100, 22), Transform(2.01f, 0.1f, 0, 0, 0, 0), cov));
+		const int localizationId = rtabmap.getLastLocationId();
+		ASSERT_GT(localizationId, (int)path.size());
+		ASSERT_EQ(nullptr, rtabmap.getMemory()->getSignature(localizationId)); // temporary
+
+		// With a temporary localization node: refused
+		EXPECT_EQ(-1, rtabmap.addLoopClosures(std::list<Link>(1, Link(localizationId, 3, Link::kUserClosure, Transform::getIdentity(), inf))));
+		// A wrong one (N5 is 2 m away from N1): rejected
+		EXPECT_EQ(-1, rtabmap.addLoopClosures(std::list<Link>(1, Link(1, 5, Link::kUserClosure, Transform::getIdentity(), inf))));
+		EXPECT_TRUE(loopClosuresOf(rtabmap, (int)path.size()).empty());
+
+		EXPECT_EQ(4, rtabmap.addLoopClosures(loopClosures));
+		EXPECT_EQ(expected, loopClosuresOf(rtabmap, (int)path.size()));
+		for(int id=1; id<=(int)path.size(); ++id)
+		{
+			EXPECT_TRUE(uContains(rtabmap.getLocalOptimizedPoses(), id)) << id;
+		}
+
+		// Localization continues
+		ASSERT_TRUE(rtabmap.process(makeFeaturesData(101, 23), Transform(3.01f, 0.1f, 0, 0, 0, 0), cov));
+		rtabmap.close(true);
+	}
+
+	// Saved in the database
+	DBDriver * driver = DBDriver::create();
+	ASSERT_TRUE(driver->openConnection(dbPath, false));
+	std::multimap<int, Link> links;
+	driver->getAllLinks(links, true, true);
+	std::set<std::pair<int, int> > saved;
+	for(const auto & kv : links)
+	{
+		if(kv.second.type() != Link::kNeighbor && kv.second.from() != kv.second.to())
+		{
+			saved.insert(std::make_pair(std::min(kv.second.from(), kv.second.to()), std::max(kv.second.from(), kv.second.to())));
+		}
+	}
+	EXPECT_EQ(expected, saved);
+	driver->closeConnection(false);
+	delete driver;
+	UFile::erase(dbPath);
 }
 
 TEST(RtabmapTest, AddLoopClosuresValidatesThemWithTheGlobalGraph)

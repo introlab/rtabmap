@@ -7660,20 +7660,60 @@ std::string Rtabmap::checkGraphErrors(
 
 int Rtabmap::addLoopClosures(const std::list<Link> & loopClosuresIn)
 {
-	if(!_rgbdSlamMode || !_memory || !_memory->isIncremental())
+	if(!_rgbdSlamMode || !_memory)
 	{
-		UERROR("Loop closures can be added only in RGB-D SLAM mapping mode.");
+		UERROR("Loop closures can be added only in RGB-D SLAM mode.");
+		return -1;
+	}
+	if(_memory->isReadOnly())
+	{
+		UERROR("Loop closures cannot be added in localization mode with %s=true (the database is read-only).",
+				Parameters::kMemLocalizationReadOnly().c_str());
 		return -1;
 	}
 
-	// Ignore duplicates (same nodes in either direction), and links between
-	// nodes already linked
+	// Only nodes of the map: in memory (in localization mode, the temporary
+	// localization nodes are removed from memory after each update), or in LTM
+	// but not deleted (e.g., localization data saved with Mem/LocalizationDataSaved).
+	for(std::list<Link>::const_iterator iter=loopClosuresIn.begin(); iter!=loopClosuresIn.end(); ++iter)
+	{
+		int ids[2] = {iter->from(), iter->to()};
+		for(int i=0; i<2; ++i)
+		{
+			bool isMapNode = ids[i] > 0 && _memory->getSignature(ids[i]) != 0;
+			if(!isMapNode && ids[i] > 0)
+			{
+				Transform odomPose, groundTruth;
+				int mapId = 0, weight = 0;
+				std::string label;
+				double stamp = 0.0;
+				std::vector<float> velocity;
+				GPS gps;
+				EnvSensors sensors;
+				isMapNode = _memory->getNodeInfo(ids[i], odomPose, mapId, weight, label, stamp, groundTruth, velocity, gps, sensors, true) &&
+						weight != -9; // deleted
+			}
+			if(!isMapNode)
+			{
+				UERROR("Loop closure %d->%d: node %d is not a node of the map, no loop closures added.",
+						iter->from(), iter->to(), ids[i]);
+				return -1;
+			}
+		}
+	}
+
+	// Ignore virtual links, duplicates (same nodes in either direction), and
+	// links between nodes already linked
 	std::list<Link> loopClosures;
 	std::set<std::pair<int, int> > pairs;
 	for(std::list<Link>::const_iterator iter=loopClosuresIn.begin(); iter!=loopClosuresIn.end(); ++iter)
 	{
 		std::pair<int, int> pair(std::min(iter->from(), iter->to()), std::max(iter->from(), iter->to()));
-		if(!pairs.insert(pair).second)
+		if(iter->type() == Link::kVirtualClosure)
+		{
+			UWARN("Loop closure %d->%d: virtual links are temporary, ignored.", iter->from(), iter->to());
+		}
+		else if(!pairs.insert(pair).second)
 		{
 			UWARN("Loop closure %d->%d: duplicate of a previous link between the same nodes, ignored.", iter->from(), iter->to());
 		}
@@ -7695,18 +7735,34 @@ int Rtabmap::addLoopClosures(const std::list<Link> & loopClosuresIn)
 	// saved directly in the database): optimize the graph with them, and check
 	// its errors. If they all link nodes of the current local optimized graph,
 	// that graph is enough, otherwise the global graph is used.
+	// In localization mode, the local optimized graph can include the temporary
+	// localization node (not in memory anymore): validate without it.
+	std::map<int, Transform> localPoses;
+	for(std::map<int, Transform>::const_iterator iter=_optimizedPoses.begin(); iter!=_optimizedPoses.end(); ++iter)
+	{
+		if(iter->first < 0 || _memory->getSignature(iter->first) != 0) // landmarks or nodes
+		{
+			localPoses.insert(*iter);
+		}
+	}
 	bool inLocalGraph = true;
 	for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end() && inLocalGraph; ++iter)
 	{
-		inLocalGraph = uContains(_optimizedPoses, iter->from()) && uContains(_optimizedPoses, iter->to());
+		inLocalGraph = uContains(localPoses, iter->from()) && uContains(localPoses, iter->to());
 	}
 	std::map<int, Transform> poses;
 	std::multimap<int, Link> links;
 	std::map<int, Transform> guess; // optimized poses to start from
 	if(inLocalGraph)
 	{
-		poses = _optimizedPoses;
-		links = _constraints;
+		poses = localPoses;
+		for(std::multimap<int, Link>::const_iterator iter=_constraints.begin(); iter!=_constraints.end(); ++iter)
+		{
+			if(uContains(poses, iter->second.from()) && uContains(poses, iter->second.to()))
+			{
+				links.insert(*iter);
+			}
+		}
 		guess = poses;
 	}
 	else
