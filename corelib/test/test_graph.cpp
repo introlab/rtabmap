@@ -742,7 +742,7 @@ TEST(GraphTest, ComputeMaxGraphErrorsDifferentWorstLinearAndAngularLinks)
 	EXPECT_NE(errors.linearLink.from(), errors.angularLink.from());
 }
 
-TEST(GraphTest, ComputeMaxGraphErrorsFor3DoF)
+TEST(GraphTest, ComputeMaxGraphErrorsSlam2D)
 {
 	std::map<int, Transform> poses;
 	poses.insert(std::make_pair(1, Transform(0, 0, 0, 0, 0, 0)));
@@ -755,6 +755,62 @@ TEST(GraphTest, ComputeMaxGraphErrorsFor3DoF)
 	const graph::MaxGraphErrors errors3 = maxGraphErrors(poses, links, true);
 	EXPECT_NEAR(errors6.linear, 0.3f, 1e-4f);
 	EXPECT_NEAR(errors3.linear, 0.0f, 1e-4f);
+}
+
+TEST(GraphTest, CheckMaxGraphErrorsAcceptsErrorsUnderTheRatio)
+{
+	std::map<int, Transform> poses;
+	poses.insert(std::make_pair(1, Transform(0, 0, 0, 0, 0, 0)));
+	poses.insert(std::make_pair(2, Transform(1.3f, 0, 0, 0, 0, 0)));
+	std::multimap<int, Link> links;
+	insertLink(links, neighborLink(1, 2, 1.0f)); // std 1 m
+
+	graph::MaxGraphErrors errors;
+	EXPECT_EQ("", graph::checkMaxGraphErrors(poses, links, 1.0f, false, false, &errors));
+	EXPECT_NEAR(errors.linear, 0.3f, 1e-4f);
+	EXPECT_EQ(errors.linearLink.from(), 1);
+}
+
+TEST(GraphTest, CheckMaxGraphErrorsRejectsLinearError)
+{
+	std::map<int, Transform> poses;
+	poses.insert(std::make_pair(1, Transform(0, 0, 0, 0, 0, 0)));
+	poses.insert(std::make_pair(2, Transform(1.3f, 0, 0, 0, 0, 0)));
+	std::multimap<int, Link> links;
+	insertLink(links, Link(1, 2, Link::kNeighbor, Transform(1, 0, 0, 0, 0, 0), infMatrixDiagonal(100, 100, 100, 100, 100, 100))); // std 0.1
+
+	const std::string rejection = graph::checkMaxGraphErrors(poses, links, 1.0f, false);
+	EXPECT_NE(std::string::npos, rejection.find("m for edge 1->2")) << rejection;
+	// 0: not checked
+	EXPECT_EQ("", graph::checkMaxGraphErrors(poses, links, 0.0f, false));
+}
+
+TEST(GraphTest, CheckMaxGraphErrorsRejectsAngularErrorWithSmallLinearError)
+{
+	// The angular error must be checked even if the linear one is accepted
+	std::map<int, Transform> poses;
+	poses.insert(std::make_pair(1, Transform(0, 0, 0, 0, 0, 0)));
+	poses.insert(std::make_pair(2, Transform(1, 0, 0, 0, 0, 0.5f)));
+	std::multimap<int, Link> links;
+	insertLink(links, Link(1, 2, Link::kNeighbor, Transform(1, 0, 0, 0, 0, 0), infMatrixDiagonal(1, 1, 1, 100, 100, 100))); // angular std 0.1 rad
+
+	graph::MaxGraphErrors errors;
+	const std::string rejection = graph::checkMaxGraphErrors(poses, links, 1.0f, false, false, &errors);
+	EXPECT_NEAR(errors.linear, 0.0f, 1e-4f);
+	EXPECT_NEAR(errors.angularRatio, 5.0f, 1e-3f);
+	EXPECT_NE(std::string::npos, rejection.find("deg for edge 1->2")) << rejection;
+}
+
+TEST(GraphTest, CheckMaxGraphErrorsSlam2DIgnoresZ)
+{
+	std::map<int, Transform> poses;
+	poses.insert(std::make_pair(1, Transform(0, 0, 0, 0, 0, 0)));
+	poses.insert(std::make_pair(2, Transform(1, 0, 0.3f, 0, 0, 0)));
+	std::multimap<int, Link> links;
+	insertLink(links, Link(1, 2, Link::kNeighbor, Transform(1, 0, 0, 0, 0, 0), infMatrixDiagonal(100, 100, 100, 100, 100, 100))); // std 0.1
+
+	EXPECT_NE("", graph::checkMaxGraphErrors(poses, links, 1.0f, false, false));
+	EXPECT_EQ("", graph::checkMaxGraphErrors(poses, links, 1.0f, false, true));
 }
 
 TEST(GraphTest, ComputeMaxGraphErrorsSkipsSelfLinks)
