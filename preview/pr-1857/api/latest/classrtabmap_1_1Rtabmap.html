@@ -263,9 +263,12 @@ RTABMAP_DEPRECATED void&#160;</td><td class="memItemRight" valign="bottom"><b>ge
 <tr class="memitem:a9bd263bbcdbc6f41119f8532131db974" id="r_a9bd263bbcdbc6f41119f8532131db974"><td class="memItemLeft" align="right" valign="top">std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1Rtabmap.html#a9bd263bbcdbc6f41119f8532131db974">getNodesInRadius</a> (int nodeId, float radius, int k=0, std::map&lt; int, float &gt; *distsSqr=0)</td></tr>
 <tr class="memdesc:a9bd263bbcdbc6f41119f8532131db974"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns optimized poses within a metric radius of node <code>nodeId</code>.  <br /></td></tr>
 <tr class="separator:a9bd263bbcdbc6f41119f8532131db974"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a721cf5a7032dbca5080adddab7c296d9" id="r_a721cf5a7032dbca5080adddab7c296d9"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1Rtabmap.html#a721cf5a7032dbca5080adddab7c296d9">detectMoreLoopClosures</a> (float clusterRadiusMax=0.5f, float clusterAngle=M_PI/6.0f, int iterations=1, bool intraSession=true, bool interSession=true, const <a class="el" href="classrtabmap_1_1ProgressState.html">ProgressState</a> *state=0, float clusterRadiusMin=0.0f, int toFromMapId=-1, int fromNodeId=0, int toNodeId=0, bool keepLoopClosuresOnCancel=false, int threads=1, bool dryRun=false, int cacheSizeMB=0)</td></tr>
-<tr class="memdesc:a721cf5a7032dbca5080adddab7c296d9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Post-processing: searches for additional loop closures over the existing graph.  <br /></td></tr>
-<tr class="separator:a721cf5a7032dbca5080adddab7c296d9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab709580881090709e3e2b16ea647e762" id="r_ab709580881090709e3e2b16ea647e762"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1Rtabmap.html#ab709580881090709e3e2b16ea647e762">detectMoreLoopClosures</a> (float clusterRadiusMax=0.5f, float clusterAngle=M_PI/6.0f, int iterations=1, bool intraSession=true, bool interSession=true, const <a class="el" href="classrtabmap_1_1ProgressState.html">ProgressState</a> *state=0, float clusterRadiusMin=0.0f, int toFromMapId=-1, int fromNodeId=0, int toNodeId=0, bool keepLoopClosuresOnCancel=false, int threads=1, bool dryRun=false, int cacheSizeMB=0, std::list&lt; <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; *loopClosures=0)</td></tr>
+<tr class="memdesc:ab709580881090709e3e2b16ea647e762"><td class="mdescLeft">&#160;</td><td class="mdescRight">Post-processing: searches for additional loop closures over the existing graph.  <br /></td></tr>
+<tr class="separator:ab709580881090709e3e2b16ea647e762"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad9f52966edf548e8535aa2053a0677a0" id="r_ad9f52966edf548e8535aa2053a0677a0"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1Rtabmap.html#ad9f52966edf548e8535aa2053a0677a0">addLoopClosures</a> (const std::list&lt; <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;loopClosures)</td></tr>
+<tr class="memdesc:ad9f52966edf548e8535aa2053a0677a0"><td class="mdescLeft">&#160;</td><td class="mdescRight">Adds loop closures to the map, e.g., the ones detected by <a class="el" href="classrtabmap_1_1Rtabmap.html#ab709580881090709e3e2b16ea647e762">detectMoreLoopClosures()</a> with dryRun=true.  <br /></td></tr>
+<tr class="separator:ad9f52966edf548e8535aa2053a0677a0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab1044f290653749990018ca5722f00c7" id="r_ab1044f290653749990018ca5722f00c7"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1Rtabmap.html#ab1044f290653749990018ca5722f00c7">globalBundleAdjustment</a> (int optimizerType=1, bool rematchFeatures=true, int iterations=0, float pixelVariance=0.0f)</td></tr>
 <tr class="memdesc:ab1044f290653749990018ca5722f00c7"><td class="mdescLeft">&#160;</td><td class="mdescRight">Runs a global bundle adjustment over the optimized graph.  <br /></td></tr>
 <tr class="separator:ab1044f290653749990018ca5722f00c7"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -2027,8 +2030,8 @@ odomAngularVariance, odomAngularVariance, odomAngularVariance)</code>. </p>
 
 </div>
 </div>
-<a id="a721cf5a7032dbca5080adddab7c296d9" name="a721cf5a7032dbca5080adddab7c296d9"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a721cf5a7032dbca5080adddab7c296d9">&#9670;&#160;</a></span>detectMoreLoopClosures()</h2>
+<a id="ab709580881090709e3e2b16ea647e762" name="ab709580881090709e3e2b16ea647e762"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab709580881090709e3e2b16ea647e762">&#9670;&#160;</a></span>detectMoreLoopClosures()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -2115,7 +2118,13 @@ odomAngularVariance, odomAngularVariance, odomAngularVariance)</code>. </p>
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">int&#160;</td>
-          <td class="paramname"><em>cacheSizeMB</em> = <code>0</code>&#160;</td>
+          <td class="paramname"><em>cacheSizeMB</em> = <code>0</code>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::list&lt; <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; *&#160;</td>
+          <td class="paramname"><em>loopClosures</em> = <code>0</code>&#160;</td>
         </tr>
         <tr>
           <td></td>
@@ -2146,10 +2155,39 @@ Candidate cluster pairs whose ids differ by less than <a class="el" href="classr
     <tr><td class="paramname">threads</td><td>Number of loop closure candidates registered and validated in parallel (OpenMP), each one with its own graph optimizer, against the graph as it was at the beginning of their batch. Candidates of a batch don't share nodes. If more than one is accepted, they are optimized together and all rejected if the graph errors are too large. 0 means the number of cores. Registrations are done one at a time if the registration pipeline is not thread-safe (re-extracted features, learned matchers, local bundle adjustment). Without re-extraction of the features (<a class="el" href="classrtabmap_1_1Parameters.html#a63caa078c0eb4a5ee3710e48fd1f6054">Parameters::kRGBDLoopClosureReextractFeatures()</a>), only nodes with features are checked. With ICP, only nodes with a scan are checked. </td></tr>
     <tr><td class="paramname">dryRun</td><td>If true, the loop closures are detected but not added to the map. </td></tr>
     <tr><td class="paramname">cacheSizeMB</td><td>Size (MB) of a cache of the nodes loaded for registration, which are then not loaded again from the database for the next candidates they are in (the least recently used are removed when it is full). 0 disables the cache. </td></tr>
+    <tr><td class="paramname">loopClosures</td><td>Optional output: the loop closures detected (added to the map, unless <code>dryRun</code>). With <code>dryRun</code>, they can be added later with <a class="el" href="classrtabmap_1_1Rtabmap.html#ad9f52966edf548e8535aa2053a0677a0">addLoopClosures()</a>. </td></tr>
   </table>
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>Number of loop closures added (detected if <code>dryRun</code>), or -1 on error (e.g. not in RGB-D mode, no optimizer iterations) or on cancellation (unless <code>keepLoopClosuresOnCancel</code> is true). </dd></dl>
+
+</div>
+</div>
+<a id="ad9f52966edf548e8535aa2053a0677a0" name="ad9f52966edf548e8535aa2053a0677a0"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ad9f52966edf548e8535aa2053a0677a0">&#9670;&#160;</a></span>addLoopClosures()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">int rtabmap::Rtabmap::addLoopClosures </td>
+          <td>(</td>
+          <td class="paramtype">const std::list&lt; <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;&#160;</td>
+          <td class="paramname"><em>loopClosures</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Adds loop closures to the map, e.g., the ones detected by <a class="el" href="classrtabmap_1_1Rtabmap.html#ab709580881090709e3e2b16ea647e762">detectMoreLoopClosures()</a> with dryRun=true. </p>
+<p>The links are added to <a class="el" href="classrtabmap_1_1Memory.html">Memory</a> (and to the database for the nodes not in working memory), then the local graph is optimized once with them. If that optimization fails or its errors are over <a class="el" href="classrtabmap_1_1Parameters.html#a48e9bda458af10a4649c88b92ba7a6fd">Parameters::kRGBDOptimizeMaxError()</a>, the previous optimized graph is kept (the links are still added). The saved global occupancy grid is cleared, as the graph changed.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">loopClosures</td><td>The links to add. </td></tr>
+  </table>
+  </dd>
+</dl>
+<dl class="section return"><dt>Returns</dt><dd>The number of links added, or -1 if not in RGB-D SLAM mapping mode. </dd></dl>
 
 </div>
 </div>
@@ -2389,7 +2427,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>Current path status: -1 = failed, 0 = idle / executing, 1 = success. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00804">804</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00821">821</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2521,7 +2559,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>The currently planned path as a sequence of (node id, pose) waypoints. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00833">833</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00850">850</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2603,7 +2641,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>Index of the current waypoint in <a class="el" href="classrtabmap_1_1Rtabmap.html#a5fe89ac87283a92258d27f42eb7b13f1">getPath()</a>. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00841">841</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00858">858</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2631,7 +2669,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>Index of the current intermediate goal in <a class="el" href="classrtabmap_1_1Rtabmap.html#a5fe89ac87283a92258d27f42eb7b13f1">getPath()</a>. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00843">843</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00860">860</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2659,7 +2697,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd><a class="el" href="classrtabmap_1_1Transform.html" title="Represents a 3D rigid body transformation (rotation + translation).">Transform</a> from the final waypoint pose to the requested goal pose. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00845">845</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00862">862</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
