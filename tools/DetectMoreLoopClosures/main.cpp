@@ -57,7 +57,7 @@ void showUsage(int exitCode = 1)
 			"    -h, --help    Show this help.\n"
 			"    -r #          Cluster radius (default 1 m).\n"
 			"    -rx #         Cluster radius min (default 0 m).\n"
-			"    -a #          Cluster angle (default 30 deg).\n"
+			"    -a #          Cluster angle (default 30 deg, 0 = any orientation).\n"
 			"    -i #          Iterations (default 1), each one on the graph optimized by the previous ones.\n"
 			"    --intra       Add only intra-session loop closures.\n"
 			"    --inter       Add only inter-session loop closures.\n"
@@ -291,7 +291,7 @@ int main(int argc, char * argv[])
 	printf("\nDatabase: %s\n", dbPath.c_str());
 	printf("Cluster radius min = %f m\n", clusterRadiusMin);
 	printf("Cluster radius max = %f m\n", clusterRadiusMax);
-	printf("Cluster angle = %f deg\n", clusterAngle*180.0f/CV_PI);
+	printf("Cluster angle = %f deg%s\n", clusterAngle*180.0f/CV_PI, clusterAngle<=0.0f?" (any orientation)":"");
 	if(intraSession)
 	{
 		printf("Intra-session only\n");
@@ -364,6 +364,7 @@ int main(int argc, char * argv[])
 		if(fromToMapId == -1)
 		{
 			// get last session ID
+			last = true;
 			fromToMapId = rtabmap.getMemory()->getMapId(rtabmap.getMemory()->getLastSignatureId(), true);
 		}
 		printf("From/To Session ID = %d%s\n", fromToMapId, last?" (last session)":"");
