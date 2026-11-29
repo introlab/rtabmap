@@ -6644,25 +6644,43 @@ int Rtabmap::detectMoreLoopClosures(
 	search.setCustomInformationCallback([this](const cv::Mat & covariance) {
 		return getInformation(covariance);
 	});
-	if(_memory->getMaxStMemSize() > 1)
+	// Ignore the nodes close to each other in the graph (in the same STM)
+	const int stmSize = _memory->getMaxStMemSize();
+	bool neighborsBetweenSessions = false;
+	int lastFrom = 0;
+	std::map<int, int> lastFromNeighbors;
+	if(stmSize > 1)
 	{
-		// Ignore the nodes close to each other in the graph (in the same STM)
-		search.setCustomCandidateFilterCallback([this, &mapIds](int from, int to) {
-				if(abs(from - to) < _memory->getMaxStMemSize())
+		// kNeighbor links don't connect different sessions, but the merged
+		// neighbor links of a reduced graph can: the clusters between sessions
+		// can then be too close in the graph.
+		for(std::multimap<int, Link>::const_iterator iter=links.begin(); iter!=links.end() && !neighborsBetweenSessions; ++iter)
+		{
+			if(iter->second.type() == Link::kNeighborMerged)
+			{
+				neighborsBetweenSessions = _memory->getMapId(iter->second.from(), true) != _memory->getMapId(iter->second.to(), true);
+			}
+		}
+		search.setCustomCandidateFilterCallback([&](int from, int to) {
+				if(abs(from - to) < stmSize)
 				{
 					return false;
 				}
-				if(uValue(mapIds, from, -1) != uValue(mapIds, to, -1))
+				if(!neighborsBetweenSessions && uValue(mapIds, from, -1) != uValue(mapIds, to, -1))
 				{
-					// Neighbor links don't connect different sessions: no path
-					// between them below, no need to compute it
+					// No neighbor links between sessions: no path between them below
 					return true;
 				}
-				// compute path to know how far we are in terms of graph length
-				std::map<int, int> ids = _memory->getNeighborsId(from, _memory->getMaxStMemSize(), -1, true, true, true);
-				return ids.find(to) == ids.end();
+				if(from != lastFrom)
+				{
+					// compute path to know how far we are in terms of graph length (the
+					// clusters are sorted by their first node, so it is done once per node)
+					lastFrom = from;
+					lastFromNeighbors = _memory->getNeighborsId(from, stmSize, -1, true, true, true);
+				}
+				return lastFromNeighbors.find(to) == lastFromNeighbors.end();
 			},
-			uFormat("too close nodes (below %s=%d)", Parameters::kMemSTMSize().c_str(), _memory->getMaxStMemSize()));
+			uFormat("too close nodes (below %s=%d)", Parameters::kMemSTMSize().c_str(), stmSize));
 	}
 	std::list<Link> loopClosuresAdded;
 	if(search.detect(poses, links, mapIds, iterations, processState, loopClosuresAdded, poses) < 0)
