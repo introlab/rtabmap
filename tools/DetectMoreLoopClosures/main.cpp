@@ -49,11 +49,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 using namespace rtabmap;
 
-void showUsage()
+void showUsage(int exitCode = 1)
 {
 	printf("\nUsage:\n"
 			"rtabmap-detectMoreLoopClosures [options] database.db\n"
 			"Options:\n"
+			"    -h, --help    Show this help.\n"
 			"    -r #          Cluster radius (default 1 m).\n"
 			"    -rx #         Cluster radius min (default 0 m).\n"
 			"    -a #          Cluster angle (default 30 deg).\n"
@@ -75,7 +76,7 @@ void showUsage()
 			"                  candidates is not loaded again from the database (default 1024,\n"
 			"                  0 to disable).\n"
 			"\n%s", Parameters::showUsage());
-	exit(1);
+	exit(exitCode);
 }
 
 bool g_loopForever = true;
@@ -113,6 +114,13 @@ int main(int argc, char * argv[])
 	ULogger::setType(ULogger::kTypeConsole);
 	ULogger::setLevel(ULogger::kWarning);
 
+	for(int i=1; i<argc; ++i)
+	{
+		if(std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
+		{
+			showUsage(0);
+		}
+	}
 	if(argc < 2)
 	{
 		showUsage();
@@ -132,11 +140,7 @@ int main(int argc, char * argv[])
 	int cacheSizeMB = 1024;
 	for(int i=1; i<argc-1; ++i)
 	{
-		if(std::strcmp(argv[i], "--help") == 0)
-		{
-			showUsage();
-		}
-		else if(std::strcmp(argv[i], "--intra") == 0)
+		if(std::strcmp(argv[i], "--intra") == 0)
 		{
 			intraSession = true;
 			if(interSession)
