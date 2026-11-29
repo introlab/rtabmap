@@ -6948,13 +6948,16 @@ int Rtabmap::detectMoreLoopClosures(
 		// not yet validated together with the others of their batch.
 		std::vector<Candidate> unverified;
 
+		int totalCandidates = 0; // set below, when the candidates are listed
+
 		// Add the loop closure to the results. Return false if the detection
 		// is canceled and the loop closures should not be kept.
 		auto confirm = [&](const Candidate & c) -> bool
 		{
 			loopClosuresAdded.push_back(c.link);
-			std::string msg = uFormat("Iteration %d/%d: Added loop closure %d->%d! (%d/%d, registration=%fs, optimization=%fs, %d iterations)",
-					n+1, iterations, c.from, c.to, c.clusterIndex+1, (int)clusters.size(), c.registrationTime, c.optimizationTime, c.optimizationIterations);
+			int progress = totalCandidates>0?(100*(totalCandidates - (int)pending.size()))/totalCandidates:100;
+			std::string msg = uFormat("Iteration %d/%d: Added loop closure %d->%d! (cluster %d/%d, %d%% of candidates done, registration=%fs, optimization=%fs, %d iterations)",
+					n+1, iterations, c.from, c.to, c.clusterIndex+1, (int)clusters.size(), progress, c.registrationTime, c.optimizationTime, c.optimizationIterations);
 			UINFO("%s", msg.c_str());
 			if(processState && !canceled && !processState->callback(msg))
 			{
@@ -7056,7 +7059,7 @@ int Rtabmap::detectMoreLoopClosures(
 			return kept;
 		};
 
-		const int totalCandidates = (int)pending.size();
+		totalCandidates = (int)pending.size();
 		int nextProgress = 10; // report progress at each 10% of the candidates
 		UINFO("Iteration %d/%d: %d loop closure candidates to check (%d clusters).", n+1, iterations, totalCandidates, (int)clusters.size());
 		while(!pending.empty() && !canceled)
@@ -7469,14 +7472,6 @@ int Rtabmap::detectMoreLoopClosures(
 						n+1, iterations, progress, totalCandidates - (int)pending.size(), totalCandidates,
 						last.from, last.to, last.clusterIndex+1, (int)clusters.size(), (int)loopClosuresAdded.size());
 				UINFO("%s", msg.c_str());
-				if(processState && !canceled && !processState->callback(msg))
-				{
-					if(!keepLoopClosuresOnCancel)
-					{
-						return -1;
-					}
-					canceled = true;
-				}
 			}
 		}
 
