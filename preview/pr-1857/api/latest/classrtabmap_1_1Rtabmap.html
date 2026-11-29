@@ -2143,7 +2143,7 @@ Candidate cluster pairs whose ids differ by less than <a class="el" href="classr
   <table class="params">
     <tr><td class="paramname">clusterRadiusMax</td><td>Maximum metric distance (m) between two candidate nodes. </td></tr>
     <tr><td class="paramname">clusterAngle</td><td>Maximum angular distance (rad) between two candidate nodes. </td></tr>
-    <tr><td class="paramname">iterations</td><td>Number of refinement passes. </td></tr>
+    <tr><td class="paramname">iterations</td><td>Number of passes: each pass clusters the poses optimized with the loop closures found by the previous ones, until no loop closures are found. </td></tr>
     <tr><td class="paramname">intraSession</td><td>Include loop closures within the same map session. </td></tr>
     <tr><td class="paramname">interSession</td><td>Include loop closures between different map sessions. </td></tr>
     <tr><td class="paramname">state</td><td>Optional progress sink; cancellation requests are honored. </td></tr>
@@ -2152,7 +2152,7 @@ Candidate cluster pairs whose ids differ by less than <a class="el" href="classr
     <tr><td class="paramname">fromNodeId</td><td>If &gt;0, restrict candidate pairs to those with at least one node with id &gt;= fromNodeId (and &lt;= toNodeId if set). 0 means no lower bound. </td></tr>
     <tr><td class="paramname">toNodeId</td><td>If &gt;0, restrict candidate pairs to those with at least one node with id &lt;= toNodeId (and &gt;= fromNodeId if set). 0 means no upper bound. If both are set, fromNodeId should be &lt;= toNodeId, otherwise -1 is returned. </td></tr>
     <tr><td class="paramname">keepLoopClosuresOnCancel</td><td>If true, when <code>state</code> is canceled (or its callback returns false), stop the detection but still add the loop closures found so far, and return their count. If false, they are discarded and -1 is returned. </td></tr>
-    <tr><td class="paramname">threads</td><td>Number of loop closure candidates registered and validated in parallel (OpenMP), each one with its own graph optimizer, against the graph as it was at the beginning of their batch. Candidates of a batch don't share nodes. If more than one is accepted, they are optimized together and all rejected if the graph errors are too large. 0 means the number of cores. Registrations are done one at a time if the registration pipeline is not thread-safe (re-extracted features, learned matchers, local bundle adjustment). Without re-extraction of the features (<a class="el" href="classrtabmap_1_1Parameters.html#a63caa078c0eb4a5ee3710e48fd1f6054">Parameters::kRGBDLoopClosureReextractFeatures()</a>), only nodes with features are checked. With ICP, only nodes with a scan are checked. </td></tr>
+    <tr><td class="paramname">threads</td><td>Number of loop closure candidates registered and validated in parallel (OpenMP), each one with its own graph optimizer, against the graph as it was at the beginning of their batch. Candidates of a batch don't share nodes. If more than one is accepted in a batch, they are verified together (by the next validations including them, or by a joint optimization). If they are not valid together, they are checked again one by one (in clusters order) to keep the ones that fit, and the candidates rejected because of them are checked again: the result is the same as with one thread. 0 means the number of cores. Registrations are done one at a time if the registration pipeline is not thread-safe (re-extracted features, learned matchers, local bundle adjustment). Only the nodes with the data required by the registration are checked: features without their re-extraction (<a class="el" href="classrtabmap_1_1Parameters.html#a63caa078c0eb4a5ee3710e48fd1f6054">Parameters::kRGBDLoopClosureReextractFeatures()</a>) with visual registration or without guess (<a class="el" href="classrtabmap_1_1Parameters.html#a0bf742f8f518f6c63d1bb78a0f009515">Parameters::kRGBDProximityBySpace()</a> false), and scans with ICP. </td></tr>
     <tr><td class="paramname">dryRun</td><td>If true, the loop closures are detected but not added to the map. </td></tr>
     <tr><td class="paramname">cacheSizeMB</td><td>Size (MB) of a cache of the nodes loaded for registration, which are then not loaded again from the database for the next candidates they are in (the least recently used are removed when it is full). 0 disables the cache. </td></tr>
     <tr><td class="paramname">loopClosures</td><td>Optional output: the loop closures detected (added to the map, unless <code>dryRun</code>). With <code>dryRun</code>, they can be added later with <a class="el" href="classrtabmap_1_1Rtabmap.html#ad9f52966edf548e8535aa2053a0677a0">addLoopClosures()</a>. </td></tr>
@@ -2427,7 +2427,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>Current path status: -1 = failed, 0 = idle / executing, 1 = success. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00832">832</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00837">837</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2559,7 +2559,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>The currently planned path as a sequence of (node id, pose) waypoints. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00861">861</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00866">866</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2641,7 +2641,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>Index of the current waypoint in <a class="el" href="classrtabmap_1_1Rtabmap.html#a5fe89ac87283a92258d27f42eb7b13f1">getPath()</a>. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00869">869</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00874">874</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2669,7 +2669,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>Index of the current intermediate goal in <a class="el" href="classrtabmap_1_1Rtabmap.html#a5fe89ac87283a92258d27f42eb7b13f1">getPath()</a>. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00871">871</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00876">876</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2697,7 +2697,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd><a class="el" href="classrtabmap_1_1Transform.html" title="Represents a 3D rigid body transformation (rotation + translation).">Transform</a> from the final waypoint pose to the requested goal pose. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00873">873</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00878">878</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
