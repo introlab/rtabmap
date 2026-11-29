@@ -6647,21 +6647,27 @@ int Rtabmap::detectMoreLoopClosures(
 	// Ignore the nodes close to each other in the graph (in the same STM)
 	const int stmSize = _memory->getMaxStMemSize();
 	bool neighborsBetweenSessions = false;
+	int mergedNeighborLinks = 0;
 	int lastFrom = 0;
 	std::map<int, int> lastFromNeighbors;
+	int filterInput = 0;
+	int filterKept = 0;
 	if(stmSize > 1)
 	{
 		// kNeighbor links don't connect different sessions, but the merged
 		// neighbor links of a reduced graph can: the clusters between sessions
 		// can then be too close in the graph.
-		for(std::multimap<int, Link>::const_iterator iter=links.begin(); iter!=links.end() && !neighborsBetweenSessions; ++iter)
+		for(std::multimap<int, Link>::const_iterator iter=links.begin(); iter!=links.end(); ++iter)
 		{
 			if(iter->second.type() == Link::kNeighborMerged)
 			{
-				neighborsBetweenSessions = _memory->getMapId(iter->second.from(), true) != _memory->getMapId(iter->second.to(), true);
+				++mergedNeighborLinks;
+				neighborsBetweenSessions = neighborsBetweenSessions ||
+						_memory->getMapId(iter->second.from(), true) != _memory->getMapId(iter->second.to(), true);
 			}
 		}
 		search.setCustomCandidateFilterCallback([&](int from, int to) {
+				++filterInput;
 				if(abs(from - to) < stmSize)
 				{
 					return false;
@@ -6669,6 +6675,7 @@ int Rtabmap::detectMoreLoopClosures(
 				if(!neighborsBetweenSessions && uValue(mapIds, from, -1) != uValue(mapIds, to, -1))
 				{
 					// No neighbor links between sessions: no path between them below
+					++filterKept;
 					return true;
 				}
 				if(from != lastFrom)
@@ -6678,12 +6685,23 @@ int Rtabmap::detectMoreLoopClosures(
 					lastFrom = from;
 					lastFromNeighbors = _memory->getNeighborsId(from, stmSize, -1, true, true, true);
 				}
-				return lastFromNeighbors.find(to) == lastFromNeighbors.end();
+				bool keep = lastFromNeighbors.find(to) == lastFromNeighbors.end();
+				filterKept += keep?1:0;
+				return keep;
 			},
 			uFormat("too close nodes (below %s=%d)", Parameters::kMemSTMSize().c_str(), stmSize));
 	}
 	std::list<Link> loopClosuresAdded;
-	if(search.detect(poses, links, mapIds, iterations, processState, loopClosuresAdded, poses) < 0)
+	int detected = search.detect(poses, links, mapIds, iterations, processState, loopClosuresAdded, poses);
+	if(filterInput > 0 && filterKept < filterInput*0.05 && mergedNeighborLinks > 0)
+	{
+		UWARN("Only %d/%d candidate clusters were kept (less than 5%%), the others filtered as too close "
+			  "nodes (below %s=%d). The graph is reduced: its %d merged neighbor links count as one node "
+			  "each, linking nodes far apart in time. Set a lower %s (e.g., 5, or 1 to disable this filter) "
+			  "to keep more candidates.",
+			  filterKept, filterInput, Parameters::kMemSTMSize().c_str(), stmSize, mergedNeighborLinks, Parameters::kMemSTMSize().c_str());
+	}
+	if(detected < 0)
 	{
 		return -1;
 	}
