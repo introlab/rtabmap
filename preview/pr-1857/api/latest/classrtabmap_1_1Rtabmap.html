@@ -2180,14 +2180,14 @@ Candidate cluster pairs whose ids differ by less than <a class="el" href="classr
 </div><div class="memdoc">
 
 <p>Adds loop closures to the map, e.g., the ones detected by <a class="el" href="classrtabmap_1_1Rtabmap.html#ab709580881090709e3e2b16ea647e762">detectMoreLoopClosures()</a> with dryRun=true. </p>
-<p>Duplicates (a link between the same nodes as a previous one in the list, in either direction) and links between nodes already linked are ignored with a warning. The other links are then validated: the current local optimized graph (or the global graph if some links have nodes not in it, e.g., in LTM) is optimized with them, and its errors are checked with <a class="el" href="classrtabmap_1_1Parameters.html#a48e9bda458af10a4649c88b92ba7a6fd">Parameters::kRGBDOptimizeMaxError()</a>. If the optimization fails, the errors are too large, or a link is not connected to the graph, none of them is added. Otherwise, they are added to <a class="el" href="classrtabmap_1_1Memory.html">Memory</a> (and to the database for the nodes not in working memory), and the local graph is updated. The saved global occupancy grid is cleared, as the graph changed.</p>
+<p>Links can be added in mapping and localization modes, but only between nodes of the map (not the temporary localization nodes), and not if the database is read-only (<a class="el" href="classrtabmap_1_1Parameters.html#a326e79acb5a39f7da481f9771501030c">Parameters::kMemLocalizationReadOnly()</a>). Virtual links (<a class="el" href="classrtabmap_1_1Link.html#a925bb7ca93eb95a3a873b0a9e8d5e91eaf74a4b0552da7509b16f8c4b8baf85c7">Link::kVirtualClosure</a>, temporary), duplicates (a link between the same nodes as a previous one in the list, in either direction) and links between nodes already linked are ignored with a warning. The other links are then validated: the current local optimized graph (or the global graph if some links have nodes not in it, e.g., in LTM, including maps not linked to the current one) is optimized with them, and its errors are checked with <a class="el" href="classrtabmap_1_1Parameters.html#a48e9bda458af10a4649c88b92ba7a6fd">Parameters::kRGBDOptimizeMaxError()</a>. If the optimization fails, the errors are too large, or a link is not connected to the graph, none of them is added. Otherwise, they are added to <a class="el" href="classrtabmap_1_1Memory.html">Memory</a> (and to the database for the nodes not in working memory), and the local graph is updated. The saved global occupancy grid is cleared, as the graph changed.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">loopClosures</td><td>The links to add. </td></tr>
   </table>
   </dd>
 </dl>
-<dl class="section return"><dt>Returns</dt><dd>The number of links added, or -1 if they were rejected or not in RGB-D SLAM mapping mode. </dd></dl>
+<dl class="section return"><dt>Returns</dt><dd>The number of links added, or -1 if they were rejected, a node is not a node of the map, the database is read-only or not in RGB-D SLAM mode. </dd></dl>
 
 </div>
 </div>
@@ -2427,7 +2427,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>Current path status: -1 = failed, 0 = idle / executing, 1 = success. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00828">828</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00832">832</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2559,7 +2559,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>The currently planned path as a sequence of (node id, pose) waypoints. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00857">857</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00861">861</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2641,7 +2641,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>Index of the current waypoint in <a class="el" href="classrtabmap_1_1Rtabmap.html#a5fe89ac87283a92258d27f42eb7b13f1">getPath()</a>. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00865">865</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00869">869</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2669,7 +2669,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd>Index of the current intermediate goal in <a class="el" href="classrtabmap_1_1Rtabmap.html#a5fe89ac87283a92258d27f42eb7b13f1">getPath()</a>. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00867">867</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00871">871</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
@@ -2697,7 +2697,7 @@ data"), so consumers reading <a class="el" href="classrtabmap_1_1Rtabmap.html#a5
 </div><div class="memdoc">
 <dl class="section return"><dt>Returns</dt><dd><a class="el" href="classrtabmap_1_1Transform.html" title="Represents a 3D rigid body transformation (rotation + translation).">Transform</a> from the final waypoint pose to the requested goal pose. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00869">869</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="Rtabmap_8h_source.html#l00873">873</a> of file <a class="el" href="Rtabmap_8h_source.html">Rtabmap.h</a>.</p>
 
 </div>
 </div>
