@@ -7039,9 +7039,13 @@ int Rtabmap::detectMoreLoopClosures(
 			// added in this iteration), registers it and, if the registration
 			// succeeded, validates it against the graph of the beginning of the
 			// batch. A candidate whose registration failed doesn't change the
-			// graph, so its thread picks another one. The batch ends when
-			// "threads" candidates have been validated or when no more
-			// candidates can be picked.
+			// graph, so its thread picks another one. No more candidates are
+			// picked once "threads" candidates are validating: as most
+			// registrations fail, all idle threads keep searching for the last
+			// ones (instead of one thread alone while the others wait). The
+			// registrations in progress then finish, and are validated in this
+			// batch if they succeed (so a batch can have up to about twice
+			// "threads" validations). The batch ends when all threads are done.
 			std::list<Candidate> batch; // stable references
 			std::set<int> batchNodes;
 			int inProgress = 0; // picked, not registered yet
@@ -7056,7 +7060,7 @@ int Rtabmap::detectMoreLoopClosures(
 			// nodes. Return 0 if no more candidates can be picked.
 			auto pickNext = [&]() -> Candidate *
 			{
-				while(inProgress + validating < threads &&
+				while(validating < threads &&
 					  !(processState && processState->isCanceled()))
 				{
 					std::list<PendingCandidate>::iterator iter=pending.begin();
