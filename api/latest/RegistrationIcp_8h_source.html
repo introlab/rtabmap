@@ -33,7 +33,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.1</span>
+   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.2</span>
    </div>
    <div id="projectbrief">Real-Time Appearance-Based Mapping</div>
   </td>
@@ -213,14 +213,19 @@ $(document).ready(function(){initNavTree('RegistrationIcp_8h_source.html',''); i
 <div class="line"><a id="l00113" name="l00113"></a><span class="lineno">  113</span>  std::string _debugExportFormat;</div>
 <div class="line"><a id="l00114" name="l00114"></a><span class="lineno">  114</span>  std::string _workingDir;</div>
 <div class="line"><a id="l00115" name="l00115"></a><span class="lineno">  115</span> </div>
-<div class="line"><a id="l00116" name="l00116"></a><span class="lineno">  116</span>  <span class="keywordtype">void</span> * _libpointmatcherICP;</div>
-<div class="line"><a id="l00117" name="l00117"></a><span class="lineno">  117</span>  <span class="keywordtype">void</span> * _libpointmatcherICPFilters;</div>
-<div class="line"><a id="l00118" name="l00118"></a><span class="lineno">  118</span>};</div>
-</div>
+<div class="line"><a id="l00116" name="l00116"></a><span class="lineno">  116</span>  <span class="comment">// Create a libpointmatcher ICP (PM::ICP) configured with the current</span></div>
+<div class="line"><a id="l00117" name="l00117"></a><span class="lineno">  117</span>  <span class="comment">// parameters. icpFilters is set only if a config file with filters is used.</span></div>
+<div class="line"><a id="l00118" name="l00118"></a><span class="lineno">  118</span>  <span class="keywordtype">void</span> createLibpointmatcherICP(<span class="keywordtype">void</span> *&amp; icp, <span class="keywordtype">void</span> *&amp; icpFilters) <span class="keyword">const</span>;</div>
 <div class="line"><a id="l00119" name="l00119"></a><span class="lineno">  119</span> </div>
-<div class="line"><a id="l00120" name="l00120"></a><span class="lineno">  120</span>}</div>
-<div class="line"><a id="l00121" name="l00121"></a><span class="lineno">  121</span> </div>
-<div class="line"><a id="l00122" name="l00122"></a><span class="lineno">  122</span><span class="preprocessor">#endif </span><span class="comment">/* REGISTRATIONICP_H_ */</span><span class="preprocessor"></span></div>
+<div class="line"><a id="l00120" name="l00120"></a><span class="lineno">  120</span>  <span class="comment">// Pool of libpointmatcher ICP instances (one per concurrent call</span></div>
+<div class="line"><a id="l00121" name="l00121"></a><span class="lineno">  121</span>  <span class="comment">// of computeTransformation()), only set when Icp/Strategy=1.</span></div>
+<div class="line"><a id="l00122" name="l00122"></a><span class="lineno">  122</span>  <span class="keywordtype">void</span> * _libpointmatcherICPPool;</div>
+<div class="line"><a id="l00123" name="l00123"></a><span class="lineno">  123</span>};</div>
+</div>
+<div class="line"><a id="l00124" name="l00124"></a><span class="lineno">  124</span> </div>
+<div class="line"><a id="l00125" name="l00125"></a><span class="lineno">  125</span>}</div>
+<div class="line"><a id="l00126" name="l00126"></a><span class="lineno">  126</span> </div>
+<div class="line"><a id="l00127" name="l00127"></a><span class="lineno">  127</span><span class="preprocessor">#endif </span><span class="comment">/* REGISTRATIONICP_H_ */</span><span class="preprocessor"></span></div>
 <div class="ttc" id="aclassrtabmap_1_1RegistrationIcp_html"><div class="ttname"><a href="classrtabmap_1_1RegistrationIcp.html">rtabmap::RegistrationIcp</a></div><div class="ttdef"><b>Definition</b> <a href="RegistrationIcp_8h_source.html#l00039">RegistrationIcp.h:40</a></div></div>
 <div class="ttc" id="aclassrtabmap_1_1RegistrationIcp_html_a59f6aec4f68d2f7402253c942bfe3fab"><div class="ttname"><a href="classrtabmap_1_1RegistrationIcp.html#a59f6aec4f68d2f7402253c942bfe3fab">rtabmap::RegistrationIcp::IcpStrategy</a></div><div class="ttdeci">IcpStrategy</div><div class="ttdef"><b>Definition</b> <a href="RegistrationIcp_8h_source.html#l00042">RegistrationIcp.h:42</a></div></div>
 <div class="ttc" id="aclassrtabmap_1_1RegistrationIcp_html_a892ab46eff4e5b0b16bee7d93fa3ba56"><div class="ttname"><a href="classrtabmap_1_1RegistrationIcp.html#a892ab46eff4e5b0b16bee7d93fa3ba56">rtabmap::RegistrationIcp::available</a></div><div class="ttdeci">static bool available(IcpStrategy strategy)</div><div class="ttdoc">Returns true if strategy is built into this rtabmap binary.</div></div>

@@ -33,7 +33,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.1</span>
+   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.2</span>
    </div>
    <div id="projectbrief">Real-Time Appearance-Based Mapping</div>
   </td>
@@ -134,9 +134,12 @@ Functions</h2></td></tr>
 <tr class="memitem:a5c36e32a4acd10ac3cdbbf7d73591f88" id="r_a5c36e32a4acd10ac3cdbbf7d73591f88"><td class="memItemLeft" align="right" valign="top"><a class="el" href="classrtabmap_1_1Transform.html">Transform</a> RTABMAP_CORE_EXPORT&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacertabmap_1_1graph.html#a5c36e32a4acd10ac3cdbbf7d73591f88">calcRMSE</a> (const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;groundTruth, const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses, float &amp;translational_rmse, float &amp;translational_mean, float &amp;translational_median, float &amp;translational_std, float &amp;translational_min, float &amp;translational_max, float &amp;rotational_rmse, float &amp;rotational_mean, float &amp;rotational_median, float &amp;rotational_std, float &amp;rotational_min, float &amp;rotational_max, bool align2D=false)</td></tr>
 <tr class="memdesc:a5c36e32a4acd10ac3cdbbf7d73591f88"><td class="mdescLeft">&#160;</td><td class="mdescRight">Absolute trajectory error (ATE) with Sim(3)-style alignment (TUM RGB-D tool).  <br /></td></tr>
 <tr class="separator:a5c36e32a4acd10ac3cdbbf7d73591f88"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a4691b760dfafe6d93de514c96fa55e0e" id="r_a4691b760dfafe6d93de514c96fa55e0e"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structrtabmap_1_1graph_1_1MaxGraphErrors.html">MaxGraphErrors</a> RTABMAP_CORE_EXPORT&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacertabmap_1_1graph.html#a4691b760dfafe6d93de514c96fa55e0e">computeMaxGraphErrors</a> (const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses, const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;links, bool for3DoF=false)</td></tr>
-<tr class="memdesc:a4691b760dfafe6d93de514c96fa55e0e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Finds the worst pose-graph constraint residuals after optimization.  <br /></td></tr>
-<tr class="separator:a4691b760dfafe6d93de514c96fa55e0e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8376575248adef82f6a09d191e061661" id="r_a8376575248adef82f6a09d191e061661"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structrtabmap_1_1graph_1_1MaxGraphErrors.html">MaxGraphErrors</a> RTABMAP_CORE_EXPORT&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacertabmap_1_1graph.html#a8376575248adef82f6a09d191e061661">computeMaxGraphErrors</a> (const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses, const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;links, bool slam2D=false)</td></tr>
+<tr class="memdesc:a8376575248adef82f6a09d191e061661"><td class="mdescLeft">&#160;</td><td class="mdescRight">Finds the worst pose-graph constraint residuals after optimization.  <br /></td></tr>
+<tr class="separator:a8376575248adef82f6a09d191e061661"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8858d63b063bb070783aeec00f2f0ab7" id="r_a8858d63b063bb070783aeec00f2f0ab7"><td class="memItemLeft" align="right" valign="top">std::string RTABMAP_CORE_EXPORT&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacertabmap_1_1graph.html#a8858d63b063bb070783aeec00f2f0ab7">checkMaxGraphErrors</a> (const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses, const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;links, float maxErrorRatio, bool robust, bool slam2D=false, <a class="el" href="structrtabmap_1_1graph_1_1MaxGraphErrors.html">MaxGraphErrors</a> *errorsOut=0)</td></tr>
+<tr class="memdesc:a8858d63b063bb070783aeec00f2f0ab7"><td class="mdescLeft">&#160;</td><td class="mdescRight">Checks the errors of an optimized graph against a maximum error ratio (e.g., <a class="el" href="classrtabmap_1_1Parameters.html#a48e9bda458af10a4649c88b92ba7a6fd">Parameters::kRGBDOptimizeMaxError()</a>).  <br /></td></tr>
+<tr class="separator:a8858d63b063bb070783aeec00f2f0ab7"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6c009c4c819abe37ec2ca6d041edd92b" id="r_a6c009c4c819abe37ec2ca6d041edd92b"><td class="memItemLeft" align="right" valign="top">std::vector&lt; double &gt; RTABMAP_CORE_EXPORT&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacertabmap_1_1graph.html#a6c009c4c819abe37ec2ca6d041edd92b">getMaxOdomInf</a> (const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;links)</td></tr>
 <tr class="memdesc:a6c009c4c819abe37ec2ca6d041edd92b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Maximum information-matrix diagonal over odometry neighbor links.  <br /></td></tr>
 <tr class="separator:a6c009c4c819abe37ec2ca6d041edd92b"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -231,7 +234,7 @@ std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform<
 <p>Functions operate on maps of signature ids to <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> poses and <a class="el" href="classrtabmap_1_1Link.html">Link</a> constraints (typically stored as <code>std::multimap&lt;int, <a class="el" href="classrtabmap_1_1Link.html" title="Directed constraint between two nodes in RTAB-Map&#39;s pose graph.">Link</a>&gt;</code> keyed by the source node id).</p>
 <p>Main groups:</p><ul>
 <li><b>I/O:</b> <a class="el" href="namespacertabmap_1_1graph.html#af5622dec3112ea0b5154056bde132d46">exportPoses()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a5c0eb890db7dba1c353d57595ccbdc6e">importPoses()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a96a6c2e8348e3d9cfd8b1770d17da9b2">exportGPS()</a></li>
-<li><b>Evaluation:</b> <a class="el" href="namespacertabmap_1_1graph.html#a3c9effdb0d7c235dc1b8d7e3f8487c67">calcKittiSequenceErrors()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a83c41a7cdd595ae6f76d3f1c5140c215">calcRelativeErrors()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a5c36e32a4acd10ac3cdbbf7d73591f88">calcRMSE()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a4691b760dfafe6d93de514c96fa55e0e">computeMaxGraphErrors()</a></li>
+<li><b>Evaluation:</b> <a class="el" href="namespacertabmap_1_1graph.html#a3c9effdb0d7c235dc1b8d7e3f8487c67">calcKittiSequenceErrors()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a83c41a7cdd595ae6f76d3f1c5140c215">calcRelativeErrors()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a5c36e32a4acd10ac3cdbbf7d73591f88">calcRMSE()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a8376575248adef82f6a09d191e061661">computeMaxGraphErrors()</a></li>
 <li><b>Links:</b> <a class="el" href="namespacertabmap_1_1graph.html#aaa0b06795dea514ad1d5fdd4626d32ec">findLink()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a308c9331cd3dd36a776517e64b33bd82">findLinks()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a592918d54b32d6f13236de85958da300">filterLinks()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a5d11e3cccfeca97d570c528858863dd2">filterDuplicateLinks()</a></li>
 <li><b>Spatial queries:</b> <a class="el" href="namespacertabmap_1_1graph.html#a3d6e74a018b07cd52151e3e168f6384c">findNearestNode()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a92dfe14b22f897e11bf5bf3f7a7c9157">findNearestNodes()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a8213a5876c86611ee4c832981eb1e7de">frustumPosesFiltering()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a1906b8b4ad4b7ffc955d22c4996b1506">radiusPosesFiltering()</a></li>
 <li><b>Planning:</b> <a class="el" href="namespacertabmap_1_1graph.html#a5ec6c3883f73181d9458c5905c0aa0ea">computePath()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a3cd2009752bc8e39ec00f7f08cfd4a39">computePathLength()</a>, <a class="el" href="namespacertabmap_1_1graph.html#a0a04ab5289c258725555d6c18a076094">getPaths()</a> </li>
@@ -678,8 +681,8 @@ std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform<
 
 </div>
 </div>
-<a id="a4691b760dfafe6d93de514c96fa55e0e" name="a4691b760dfafe6d93de514c96fa55e0e"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a4691b760dfafe6d93de514c96fa55e0e">&#9670;&#160;</a></span>computeMaxGraphErrors()</h2>
+<a id="a8376575248adef82f6a09d191e061661" name="a8376575248adef82f6a09d191e061661"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8376575248adef82f6a09d191e061661">&#9670;&#160;</a></span>computeMaxGraphErrors()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -700,7 +703,7 @@ std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform<
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">bool&#160;</td>
-          <td class="paramname"><em>for3DoF</em> = <code>false</code>&#160;</td>
+          <td class="paramname"><em>slam2D</em> = <code>false</code>&#160;</td>
         </tr>
         <tr>
           <td></td>
@@ -719,8 +722,8 @@ std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform<
 </ul>
 </li>
 <li>Compares <code>t</code> to the link transform:<ul>
-<li><b>Linear error:</b> max |Δx|, |Δy|, and |Δz| (z ignored when <code>for3DoF</code> is true).</li>
-<li><b>Angular error:</b> full 3D angle between <code>t</code> and the link, or yaw-only if <code>for3DoF</code>; skipped for <a class="el" href="classrtabmap_1_1Link.html#a925bb7ca93eb95a3a873b0a9e8d5e91ea22912bbbcacce5ee39e61da7ec4640b9">Link::kLandmark</a> when the information matrix does not constrain yaw.</li>
+<li><b>Linear error:</b> max |Δx|, |Δy|, and |Δz| (z ignored when <code>slam2D</code> is true).</li>
+<li><b>Angular error:</b> full 3D angle between <code>t</code> and the link, or yaw-only if <code>slam2D</code>; skipped for <a class="el" href="classrtabmap_1_1Link.html#a925bb7ca93eb95a3a873b0a9e8d5e91ea22912bbbcacce5ee39e61da7ec4640b9">Link::kLandmark</a> when the information matrix does not constrain yaw.</li>
 </ul>
 </li>
 <li>Normalizes by link uncertainty: <code>error / sqrt(variance)</code> using the link information matrix (largest diagonal variance for translation/rotation).</li>
@@ -730,11 +733,78 @@ std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform<
   <table class="params">
     <tr><td class="paramname">poses</td><td>Optimized node poses (must contain every <code>from</code> and <code>to</code> id used). </td></tr>
     <tr><td class="paramname">links</td><td>Graph constraints (typically <code>std::multimap&lt;int, <a class="el" href="classrtabmap_1_1Link.html" title="Directed constraint between two nodes in RTAB-Map&#39;s pose graph.">Link</a>&gt;</code> keyed by <code>from</code>). </td></tr>
-    <tr><td class="paramname">for3DoF</td><td>If true, linear error uses x/y only and angular error compares yaw only. </td></tr>
+    <tr><td class="paramname">slam2D</td><td>If the graph is 2D (e.g., <a class="el" href="classrtabmap_1_1Optimizer.html#a51485674608bbf910922ecee43cc13aa">Optimizer::isSlam2d()</a>, with <a class="el" href="classrtabmap_1_1Parameters.html#adeb11e4b89634351a54bab99b3aeb68c">Parameters::kRegForce3DoF()</a>): linear error uses x/y only and angular error compares yaw only. </td></tr>
   </table>
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd><a class="el" href="structrtabmap_1_1graph_1_1MaxGraphErrors.html">MaxGraphErrors</a>; fields stay <code>-1</code> when no valid link was checked or on early abort. </dd></dl>
+
+</div>
+</div>
+<a id="a8858d63b063bb070783aeec00f2f0ab7" name="a8858d63b063bb070783aeec00f2f0ab7"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8858d63b063bb070783aeec00f2f0ab7">&#9670;&#160;</a></span>checkMaxGraphErrors()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::string RTABMAP_CORE_EXPORT rtabmap::graph::checkMaxGraphErrors </td>
+          <td>(</td>
+          <td class="paramtype">const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;&#160;</td>
+          <td class="paramname"><em>poses</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;&#160;</td>
+          <td class="paramname"><em>links</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">float&#160;</td>
+          <td class="paramname"><em>maxErrorRatio</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">bool&#160;</td>
+          <td class="paramname"><em>robust</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">bool&#160;</td>
+          <td class="paramname"><em>slam2D</em> = <code>false</code>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype"><a class="el" href="structrtabmap_1_1graph_1_1MaxGraphErrors.html">MaxGraphErrors</a> *&#160;</td>
+          <td class="paramname"><em>errorsOut</em> = <code>0</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Checks the errors of an optimized graph against a maximum error ratio (e.g., <a class="el" href="classrtabmap_1_1Parameters.html#a48e9bda458af10a4649c88b92ba7a6fd">Parameters::kRGBDOptimizeMaxError()</a>). </p>
+<p>Computes the errors with <a class="el" href="namespacertabmap_1_1graph.html#a8376575248adef82f6a09d191e061661">computeMaxGraphErrors()</a>, then checks the linear and the angular error ratios independently. If <code>maxErrorRatio</code> is 0 (no check), a huge error (ratio &gt; 100) is still logged as an error, unless the optimizer is robust.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">poses</td><td>Optimized node poses. </td></tr>
+    <tr><td class="paramname">links</td><td>Graph constraints. </td></tr>
+    <tr><td class="paramname">maxErrorRatio</td><td>Maximum error ratio (error / standard deviation of the link), 0 to only log huge errors. </td></tr>
+    <tr><td class="paramname">robust</td><td>If the optimizer is robust (huge errors are expected on outliers, not logged). </td></tr>
+    <tr><td class="paramname">slam2D</td><td>If the graph is 2D (e.g., <a class="el" href="classrtabmap_1_1Optimizer.html#a51485674608bbf910922ecee43cc13aa">Optimizer::isSlam2d()</a>, with <a class="el" href="classrtabmap_1_1Parameters.html#adeb11e4b89634351a54bab99b3aeb68c">Parameters::kRegForce3DoF()</a>), see <a class="el" href="namespacertabmap_1_1graph.html#a8376575248adef82f6a09d191e061661">computeMaxGraphErrors()</a>. </td></tr>
+    <tr><td class="paramname">errorsOut</td><td>Optional, the errors computed. </td></tr>
+  </table>
+  </dd>
+</dl>
+<dl class="section return"><dt>Returns</dt><dd>An empty string if the errors are accepted, otherwise the reason of the rejection. </dd></dl>
 
 </div>
 </div>

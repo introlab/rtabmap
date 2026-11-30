@@ -33,7 +33,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.1</span>
+   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.2</span>
    </div>
    <div id="projectbrief">Real-Time Appearance-Based Mapping</div>
   </td>
@@ -160,6 +160,9 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a278f42e0d250085ac6fe9ed425627acf" id="r_a278f42e0d250085ac6fe9ed425627acf"><td class="memItemLeft" align="right" valign="top">std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1Optimizer.html#a278f42e0d250085ac6fe9ed425627acf">optimizeIncremental</a> (int rootId, const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses, const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;constraints, std::list&lt; std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &gt; *intermediateGraphes=0, double *finalError=0, int *iterationsDone=0)</td></tr>
 <tr class="memdesc:a278f42e0d250085ac6fe9ed425627acf"><td class="mdescLeft">&#160;</td><td class="mdescRight">Pose-graph optimization that grows the graph one node at a time.  <br /></td></tr>
 <tr class="separator:a278f42e0d250085ac6fe9ed425627acf"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6babf2b84deaa92f6ca5800eec209921" id="r_a6babf2b84deaa92f6ca5800eec209921"><td class="memItemLeft" align="right" valign="top">std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1Optimizer.html#a6babf2b84deaa92f6ca5800eec209921">computeInitialGuessPerSession</a> (int rootId, const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses, const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;links, const std::map&lt; int, int &gt; &amp;mapIds)</td></tr>
+<tr class="memdesc:a6babf2b84deaa92f6ca5800eec209921"><td class="mdescLeft">&#160;</td><td class="mdescRight">Initial guess computed session by session, for graphs whose poses chained from the root (see <a class="el" href="classrtabmap_1_1Optimizer.html#a4477c9a5b6651729944726465b5eba7f">getConnectedGraph()</a>) are too far from the solution for <a class="el" href="classrtabmap_1_1Optimizer.html#a7e3aff943e77603493a358ff522fa2dc">optimize()</a> to converge to it.  <br /></td></tr>
+<tr class="separator:a6babf2b84deaa92f6ca5800eec209921"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7e3aff943e77603493a358ff522fa2dc" id="r_a7e3aff943e77603493a358ff522fa2dc"><td class="memItemLeft" align="right" valign="top">std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1Optimizer.html#a7e3aff943e77603493a358ff522fa2dc">optimize</a> (int rootId, const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses, const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;constraints, std::list&lt; std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &gt; *intermediateGraphes=0, double *finalError=0, int *iterationsDone=0)</td></tr>
 <tr class="memdesc:a7e3aff943e77603493a358ff522fa2dc"><td class="mdescLeft">&#160;</td><td class="mdescRight">Pose-graph optimization (single shot).  <br /></td></tr>
 <tr class="separator:a7e3aff943e77603493a358ff522fa2dc"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -1006,6 +1009,59 @@ Protected Member Functions</h2></td></tr>
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>Refined poses (same key set as <code>poses</code>), or empty on failure. </dd></dl>
+
+</div>
+</div>
+<a id="a6babf2b84deaa92f6ca5800eec209921" name="a6babf2b84deaa92f6ca5800eec209921"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a6babf2b84deaa92f6ca5800eec209921">&#9670;&#160;</a></span>computeInitialGuessPerSession()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; rtabmap::Optimizer::computeInitialGuessPerSession </td>
+          <td>(</td>
+          <td class="paramtype">int&#160;</td>
+          <td class="paramname"><em>rootId</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;&#160;</td>
+          <td class="paramname"><em>poses</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;&#160;</td>
+          <td class="paramname"><em>links</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::map&lt; int, int &gt; &amp;&#160;</td>
+          <td class="paramname"><em>mapIds</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Initial guess computed session by session, for graphs whose poses chained from the root (see <a class="el" href="classrtabmap_1_1Optimizer.html#a4477c9a5b6651729944726465b5eba7f">getConnectedGraph()</a>) are too far from the solution for <a class="el" href="classrtabmap_1_1Optimizer.html#a7e3aff943e77603493a358ff522fa2dc">optimize()</a> to converge to it. </p>
+<p>Each connected component of each session (map id) is optimized alone, from its poses chained along its own links, then the components are placed rigidly relative to each other with the links between them, starting from the component of <code>rootId</code> (which keeps its pose). Landmarks are placed from a node observing them. Nodes of components not connected to the root's one keep their pose from <code>poses</code>.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">rootId</td><td>Root of the graph, must be in <code>poses</code>. </td></tr>
+    <tr><td class="paramname">poses</td><td>Poses of the connected graph (e.g., from <a class="el" href="classrtabmap_1_1Optimizer.html#a4477c9a5b6651729944726465b5eba7f">getConnectedGraph()</a>). </td></tr>
+    <tr><td class="paramname">links</td><td>Links of the connected graph. </td></tr>
+    <tr><td class="paramname">mapIds</td><td>Map id (session) of each node. Nodes without one are in the same session. </td></tr>
+  </table>
+  </dd>
+</dl>
+<dl class="section return"><dt>Returns</dt><dd>The initial guess, same key set as <code>poses</code>. </dd></dl>
 
 </div>
 </div>
