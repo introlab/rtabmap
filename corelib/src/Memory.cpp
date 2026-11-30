@@ -6769,6 +6769,18 @@ Signature * Memory::createSignature(const SensorData & inputData, const Transfor
 			UDEBUG("Previous pose(%d) = %s", previousS->id(), previousS->getPose().prettyPrint().c_str());
 			UDEBUG("Current pose(%d) = %s", id, pose.prettyPrint().c_str());
 			Transform cameraTransform = pose.inverse() * previousS->getPose();
+			// generateWords3DMono() converts this base motion to camera motion with the
+			// current local transform on both sides. Swap in the previous node's local
+			// transform on its side, so that the camera motion (and the odometry scale
+			// derived from it) stays right when the camera moves relative to the base
+			// between the two nodes (e.g., a camera on a moving head or arm).
+			if(previousS->sensorData().cameraModels().size() == 1 &&
+			   !previousS->sensorData().cameraModels()[0].localTransform().isNull())
+			{
+				cameraTransform = cameraTransform *
+					previousS->sensorData().cameraModels()[0].localTransform() *
+					cameraModels[0].localTransform().inverse();
+			}
 
 			Signature cpPrevious(2);
 			// IDs should be unique so that registration doesn't override them
