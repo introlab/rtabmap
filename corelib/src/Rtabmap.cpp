@@ -6890,7 +6890,11 @@ int Rtabmap::addLoopClosures(const std::list<Link> & loopClosuresIn)
 		UERROR("No nodes in the graph, no loop closures added.");
 		return -1;
 	}
-	int rootId = _optimizeFromGraphEnd?poses.rbegin()->first:poses.lower_bound(1)->first;
+	// Root in the current optimized graph (if any), so that the poses of the
+	// other maps linked by the new links are chained in its frame, the same as
+	// the optimized poses used below as guess.
+	const std::map<int, Transform> & rootPoses = guess.lower_bound(1) != guess.end()?guess:poses;
+	int rootId = _optimizeFromGraphEnd?rootPoses.rbegin()->first:rootPoses.lower_bound(1)->first;
 	std::map<int, Transform> optimizedPoses;
 	std::multimap<int, Link> linksOut;
 	_graphOptimizer->getConnectedGraph(rootId, poses, links, optimizedPoses, linksOut);

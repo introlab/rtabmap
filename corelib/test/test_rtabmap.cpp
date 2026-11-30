@@ -4514,72 +4514,77 @@ TEST(RtabmapTest, AddLoopClosuresConnectsAnOldMapInLTM)
 	// from A, not linked to it) with memory management: A's nodes are
 	// transferred to LTM. Links connecting them must be validated with A's
 	// graph, from the database.
-	const std::string dbPath = uniqueDbPath();
-	ParametersMap params = detectMoreLoopClosuresParams();
-	params[Parameters::kRGBDOptimizeMaxError()] = "3";
-	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
-	std::vector<int> sessionA, sessionB;
+	for(int optimizer : availableGraphOptimizers())
 	{
+		SCOPED_TRACE(uFormat("optimizer=%d", optimizer));
+		const std::string dbPath = uniqueDbPath();
+		ParametersMap params = detectMoreLoopClosuresParams();
+		params[Parameters::kOptimizerStrategy()] = uNumber2Str(optimizer);
+		params[Parameters::kRGBDOptimizeMaxError()] = "3";
+		const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+		std::vector<int> sessionA, sessionB;
+		{
+			Rtabmap rtabmap;
+			rtabmap.init(params, dbPath);
+			for(int i=0; i<5; ++i)
+			{
+				ASSERT_TRUE(rtabmap.process(makeFeaturesData(i+1, 20+i), Transform(0.01f+i, 0, 0, 0, 0, 0), cov));
+				sessionA.push_back(rtabmap.getLastLocationId());
+			}
+			rtabmap.close(true);
+		}
+
+		params[Parameters::kRtabmapMemoryThr()] = "2"; // transfer the oldest nodes to LTM
+		// B restarts where A ended: don't keep A's nodes in WM as nodes around the robot
+		params[Parameters::kRGBDLocalRadius()] = "0.1";
 		Rtabmap rtabmap;
 		rtabmap.init(params, dbPath);
-		for(int i=0; i<5; ++i)
+		// B's nodes have no features: without loop closure hypotheses, no A nodes are
+		// retrieved or immunized from transfer around a hypothesis
+		for(int i=0; i<20; ++i)
 		{
-			ASSERT_TRUE(rtabmap.process(makeFeaturesData(i+1, 20+i), Transform(0.01f+i, 0, 0, 0, 0, 0), cov));
-			sessionA.push_back(rtabmap.getLastLocationId());
+			SensorData data;
+			data.setId(10+i);
+			data.setStamp(10+i);
+			ASSERT_TRUE(rtabmap.process(data, Transform(0.01f+i, 100.0f, 0, 0, 0, 0), cov));
+			sessionB.push_back(rtabmap.getLastLocationId());
 		}
+		for(int id : sessionA)
+		{
+			ASSERT_TRUE(rtabmap.getMemory()->isInLTM(id)) << "node " << id << " of session A should be in LTM";
+		}
+		ASSERT_TRUE(rtabmap.getMemory()->getSignature(sessionB.back()) != 0); // in STM
+		ASSERT_NE(rtabmap.getMemory()->getMapId(sessionA[0], true), rtabmap.getMemory()->getMapId(sessionB[0], true));
+		const cv::Mat inf = cv::Mat::eye(6, 6, CV_64FC1) * 100.0;
+		const int b1 = sessionB.back();
+		const int b2 = sessionB[sessionB.size()-2];
+		ASSERT_TRUE(rtabmap.getMemory()->getSignature(b2) != 0);
+
+		// Two links between A and B that don't agree (2 m apart): rejected, nothing added
+		std::list<Link> inconsistent;
+		inconsistent.push_back(Link(b1, sessionA[2], Link::kUserClosure, Transform(1.0f, 0, 0, 0, 0, 0), inf));
+		inconsistent.push_back(Link(b2, sessionA[3], Link::kUserClosure, Transform(-1.0f, 0, 0, 0, 0, 0), inf));
+		EXPECT_EQ(-1, rtabmap.addLoopClosures(inconsistent));
+		std::multimap<int, Link> linksOfA = rtabmap.getMemory()->getLinks(sessionA[2], true, true);
+		EXPECT_FALSE(uContains(linksOfA, b1)); // links keyed by their "to" id
+
+		// One link: accepted, saved in the database for the node in LTM
+		EXPECT_EQ(1, rtabmap.addLoopClosures(std::list<Link>(1, Link(b1, sessionA[2], Link::kUserClosure, Transform(1.0f, 0, 0, 0, 0, 0), inf))));
+		linksOfA = rtabmap.getMemory()->getLinks(sessionA[2], true, true);
+		EXPECT_TRUE(uContains(linksOfA, b1));
 		rtabmap.close(true);
+		{
+			DBDriver * driver = DBDriver::create();
+			ASSERT_TRUE(driver->openConnection(dbPath, false));
+			std::multimap<int, Link> links;
+			driver->getAllLinks(links, true, true);
+			EXPECT_TRUE(graph::findLink(links, sessionA[2], b1, false) != links.end());
+			EXPECT_TRUE(graph::findLink(links, b1, sessionA[2], false) != links.end());
+			driver->closeConnection(false);
+			delete driver;
+		}
+		UFile::erase(dbPath);
 	}
-
-	params[Parameters::kRtabmapMemoryThr()] = "2"; // transfer the oldest nodes to LTM
-	// B restarts where A ended: don't keep A's nodes in WM as nodes around the robot
-	params[Parameters::kRGBDLocalRadius()] = "0.1";
-	Rtabmap rtabmap;
-	rtabmap.init(params, dbPath);
-	// B's nodes have no features: without loop closure hypotheses, no A nodes are
-	// retrieved or immunized from transfer around a hypothesis
-	for(int i=0; i<20; ++i)
-	{
-		SensorData data;
-		data.setId(10+i);
-		data.setStamp(10+i);
-		ASSERT_TRUE(rtabmap.process(data, Transform(0.01f+i, 100.0f, 0, 0, 0, 0), cov));
-		sessionB.push_back(rtabmap.getLastLocationId());
-	}
-	for(int id : sessionA)
-	{
-		ASSERT_TRUE(rtabmap.getMemory()->isInLTM(id)) << "node " << id << " of session A should be in LTM";
-	}
-	ASSERT_TRUE(rtabmap.getMemory()->getSignature(sessionB.back()) != 0); // in STM
-	ASSERT_NE(rtabmap.getMemory()->getMapId(sessionA[0], true), rtabmap.getMemory()->getMapId(sessionB[0], true));
-	const cv::Mat inf = cv::Mat::eye(6, 6, CV_64FC1) * 100.0;
-	const int b1 = sessionB.back();
-	const int b2 = sessionB[sessionB.size()-2];
-	ASSERT_TRUE(rtabmap.getMemory()->getSignature(b2) != 0);
-
-	// Two links between A and B that don't agree (2 m apart): rejected, nothing added
-	std::list<Link> inconsistent;
-	inconsistent.push_back(Link(b1, sessionA[2], Link::kUserClosure, Transform(1.0f, 0, 0, 0, 0, 0), inf));
-	inconsistent.push_back(Link(b2, sessionA[3], Link::kUserClosure, Transform(-1.0f, 0, 0, 0, 0, 0), inf));
-	EXPECT_EQ(-1, rtabmap.addLoopClosures(inconsistent));
-	std::multimap<int, Link> linksOfA = rtabmap.getMemory()->getLinks(sessionA[2], true, true);
-	EXPECT_FALSE(uContains(linksOfA, b1)); // links keyed by their "to" id
-
-	// One link: accepted, saved in the database for the node in LTM
-	EXPECT_EQ(1, rtabmap.addLoopClosures(std::list<Link>(1, Link(b1, sessionA[2], Link::kUserClosure, Transform(1.0f, 0, 0, 0, 0, 0), inf))));
-	linksOfA = rtabmap.getMemory()->getLinks(sessionA[2], true, true);
-	EXPECT_TRUE(uContains(linksOfA, b1));
-	rtabmap.close(true);
-	{
-		DBDriver * driver = DBDriver::create();
-		ASSERT_TRUE(driver->openConnection(dbPath, false));
-		std::multimap<int, Link> links;
-		driver->getAllLinks(links, true, true);
-		EXPECT_TRUE(graph::findLink(links, sessionA[2], b1, false) != links.end());
-		EXPECT_TRUE(graph::findLink(links, b1, sessionA[2], false) != links.end());
-		driver->closeConnection(false);
-		delete driver;
-	}
-	UFile::erase(dbPath);
 }
 
 TEST(RtabmapTest, DetectMoreLoopClosuresDryRunDoesNotAddLoopClosures)
