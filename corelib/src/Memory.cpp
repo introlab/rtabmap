@@ -4303,6 +4303,12 @@ bool Memory::addLink(const Link & link, bool addInDatabase)
 				}
 			}
 		}
+		else if(link.type()!=Link::kVirtualClosure && fromS->isSaved() && toS->isSaved())
+		{
+			// Localization mode: link between nodes of the map (not with the
+			// temporary localization nodes), to save in the database
+			_linksChanged = true;
+		}
 	}
 	else if(!addInDatabase)
 	{
@@ -4316,20 +4322,38 @@ bool Memory::addLink(const Link & link, bool addInDatabase)
 		}
 		return false;
 	}
+	else if(!_dbDriver)
+	{
+		UERROR("from=%d, to=%d, Signature(s) not found in working/st memories and no database", link.from(), link.to());
+		return false;
+	}
+	else if(link.type() == Link::kVirtualClosure)
+	{
+		UERROR("from=%d, to=%d, Virtual links are temporary, they cannot be added with nodes not in working/st memories", link.from(), link.to());
+		return false;
+	}
 	else if(fromS)
 	{
+		// Nodes transferred to LTM may still be in the database trash: save them
+		// first, so that they don't overwrite (or hide) the links added below.
+		_dbDriver->emptyTrashes();
 		UDEBUG("Add link between %d and %d (db)", link.from(), link.to());
 		fromS->addLink(link);
 		_dbDriver->addLink(link.inverse());
+		// Save the link of the node in memory (in localization mode, only for nodes of the map)
+		_linksChanged = _linksChanged || _incrementalMemory || fromS->isSaved();
 	}
 	else if(toS)
 	{
+		_dbDriver->emptyTrashes(); // see above
 		UDEBUG("Add link between %d (db) and %d", link.from(), link.to());
 		_dbDriver->addLink(link);
 		toS->addLink(link.inverse());
+		_linksChanged = _linksChanged || _incrementalMemory || toS->isSaved(); // see above
 	}
 	else
 	{
+		_dbDriver->emptyTrashes(); // see above
 		UDEBUG("Add link between %d (db) and %d (db)", link.from(), link.to());
 		_dbDriver->addLink(link);
 		_dbDriver->addLink(link.inverse());

@@ -294,6 +294,7 @@ private:
 
 	bool savedMaximized_;
 	bool firstCall_;
+	bool initialGuessPerSessionSuggested_; // shown once per database
 	QString iniFilePath_;
 
 	bool infoReducedGraph_;

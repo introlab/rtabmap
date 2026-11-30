@@ -125,6 +125,7 @@ DatabaseViewer::DatabaseViewer(const QString & ini, QWidget * parent) :
 	infoTotalOdom_(0.0),
 	infoSessions_(0)
 {
+	initialGuessPerSessionSuggested_ = false;
 	pathDatabase_ = QDir::homePath()+"/Documents/RTAB-Map"; //use home directory by default
 
 	if(!UDirectory::exists(pathDatabase_.toStdString()))
@@ -426,6 +427,10 @@ DatabaseViewer::DatabaseViewer(const QString & ini, QWidget * parent) :
 	connect(ui_->checkBox_ignoreLocalLoopTime, SIGNAL(stateChanged(int)), this, SLOT(updateGraphView()));
 	connect(ui_->checkBox_ignoreUserLoop, SIGNAL(stateChanged(int)), this, SLOT(updateGraphView()));
 	connect(ui_->checkBox_ignoreLandmarks, SIGNAL(stateChanged(int)), this, SLOT(updateGraphView()));
+	connect(ui_->checkBox_initialGuessPerSession, SIGNAL(stateChanged(int)), this, SLOT(updateGraphView()));
+	connect(ui_->checkBox_initialGuessPerSession, SIGNAL(stateChanged(int)), this, SLOT(configModified()));
+	connect(ui_->checkBox_initialGuessFromSavedGraph, SIGNAL(stateChanged(int)), this, SLOT(updateGraphView()));
+	connect(ui_->checkBox_initialGuessFromSavedGraph, SIGNAL(stateChanged(int)), this, SLOT(configModified()));
 	connect(ui_->doubleSpinBox_optimizationScale, SIGNAL(editingFinished()), this, SLOT(updateGraphView()));
 	connect(ui_->checkBox_octomap, SIGNAL(stateChanged(int)), this, SLOT(updateGrid()));
 	connect(ui_->checkBox_grid_grid, SIGNAL(stateChanged(int)), this, SLOT(updateGrid()));
@@ -681,6 +686,8 @@ void DatabaseViewer::readSettings()
 	ui_->doubleSpinBox_depthEdgeBleedingError->setValue(settings.value("depth_bleeding_error", ui_->doubleSpinBox_depthEdgeBleedingError->value()).toDouble());
 	ui_->checkBox_cameraProjection->setChecked(settings.value("camProj", ui_->checkBox_cameraProjection->isChecked()).toBool());
 	ui_->checkBox_showDisparityInsteadOfRight->setChecked(settings.value("showDisp", ui_->checkBox_showDisparityInsteadOfRight->isChecked()).toBool());
+	ui_->checkBox_initialGuessFromSavedGraph->setChecked(settings.value("initialGuessFromSavedGraph", ui_->checkBox_initialGuessFromSavedGraph->isChecked()).toBool());
+	ui_->checkBox_initialGuessPerSession->setChecked(settings.value("initialGuessPerSession", ui_->checkBox_initialGuessPerSession->isChecked()).toBool());
 	settings.endGroup();
 
 	settings.beginGroup("grid");
@@ -780,6 +787,8 @@ void DatabaseViewer::writeSettings()
 	settings.setValue("depth_bleeding_error", ui_->doubleSpinBox_depthEdgeBleedingError->value());
 	settings.setValue("camProj", ui_->checkBox_cameraProjection->isChecked());
 	settings.setValue("showDisp", ui_->checkBox_showDisparityInsteadOfRight->isChecked());
+	settings.setValue("initialGuessFromSavedGraph", ui_->checkBox_initialGuessFromSavedGraph->isChecked());
+	settings.setValue("initialGuessPerSession", ui_->checkBox_initialGuessPerSession->isChecked());
 	settings.endGroup();
 
 	// save Grid settings
@@ -874,6 +883,8 @@ void DatabaseViewer::restoreDefaultSettings()
 	ui_->checkBox_ignoreLocalLoopTime->setChecked(false);
 	ui_->checkBox_ignoreUserLoop->setChecked(false);
 	ui_->checkBox_ignoreLandmarks->setChecked(false);
+	ui_->checkBox_initialGuessPerSession->setChecked(false);
+	ui_->checkBox_initialGuessFromSavedGraph->setChecked(true);
 	ui_->doubleSpinBox_optimizationScale->setValue(1.0);
 	ui_->doubleSpinBox_gainCompensationRadius->setValue(0.0);
 	ui_->doubleSpinBox_voxelSize->setValue(0.0);
@@ -1194,6 +1205,7 @@ bool DatabaseViewer::closeDatabase()
 		mapIds_.clear();
 		weights_.clear();
 		envSensors_.clear();
+		initialGuessPerSessionSuggested_ = false;
 		wmStates_.clear();
 		links_.clear();
 		linksAdded_.clear();
@@ -8652,9 +8664,83 @@ void DatabaseViewer::updateGraphView()
 			UINFO("Connected graph of %d poses and %d links", (int)posesOut.size(), (int)linksOut.size());
 			QElapsedTimer time;
 			time.start();
-			std::map<int, rtabmap::Transform> finalPoses = optimizer->optimize(fromId, posesOut, linksOut, ui_->comboBox_optimizationFlavor->currentIndex()==0?&graphes_:0);
+			// getConnectedGraph() recomputes the poses by chaining the links from the root,
+			// which can be far from the solution on large graphs (many iterations, local minimum).
+			if(ui_->checkBox_initialGuessPerSession->isChecked())
+			{
+				// Optimize each session alone and place them with the links between them
+				posesOut = optimizer->computeInitialGuessPerSession(fromId, posesOut, linksOut, mapIds_);
+			}
+			else if(ui_->checkBox_initialGuessFromSavedGraph->isChecked())
+			{
+				// Start from the optimized graph saved in the database (if any), aligned on the root
+				std::map<int, Transform> savedPoses = dbDriver_->loadOptimizedPoses();
+				if(savedPoses.find(fromId) != savedPoses.end() && posesOut.find(fromId) != posesOut.end())
+				{
+					const Transform alignment = posesOut.at(fromId) * savedPoses.at(fromId).inverse();
+					int fromSaved = 0;
+					for(std::map<int, Transform>::iterator iter=posesOut.begin(); iter!=posesOut.end(); ++iter)
+					{
+						std::map<int, Transform>::const_iterator jter = savedPoses.find(iter->first);
+						if(iter->first != fromId && jter != savedPoses.end())
+						{
+							iter->second = alignment * jter->second;
+							++fromSaved;
+						}
+					}
+					UINFO("Initial guess: %d/%d poses from the optimized graph saved in the database", fromSaved, (int)posesOut.size()-1);
+				}
+			}
+			int iterationsDone = 0;
+			std::map<int, rtabmap::Transform> finalPoses = optimizer->optimize(fromId, posesOut, linksOut, ui_->comboBox_optimizationFlavor->currentIndex()==0?&graphes_:0, 0, &iterationsDone);
 			ui_->label_timeOptimization->setNum(double(time.elapsed())/1000.0);
 			graphLinks_ = linksOut;
+			if(!finalPoses.empty() &&
+			   !ui_->checkBox_initialGuessPerSession->isChecked() &&
+			   !initialGuessPerSessionSuggested_)
+			{
+				// On large graphs with multiple sessions, the poses chained from
+				// the links can be too far from the solution: the optimization
+				// then converges to a wrong one (e.g., a local minimum), with
+				// errors much larger than the links' covariances, or doesn't
+				// converge in the maximum iterations.
+				std::set<int> sessions;
+				for(std::map<int, Transform>::const_iterator iter=posesOut.lower_bound(1); iter!=posesOut.end() && sessions.size() < 2; ++iter)
+				{
+					sessions.insert(uValue(mapIds_, iter->first, -1));
+				}
+				float optimizationMaxError = Parameters::defaultRGBDOptimizeMaxError();
+				Parameters::parse(parameters, Parameters::kRGBDOptimizeMaxError(), optimizationMaxError);
+				QString problem;
+				if(sessions.size() > 1 && optimizationMaxError > 0.0f)
+				{
+					graph::MaxGraphErrors maxErrors = graph::computeMaxGraphErrors(finalPoses, linksOut);
+					float ratio = std::max(maxErrors.linearRatio, maxErrors.angularRatio);
+					if(ratio > optimizationMaxError)
+					{
+						const Link & link = maxErrors.linearRatio >= maxErrors.angularRatio?maxErrors.linearLink:maxErrors.angularLink;
+						problem = tr("After optimization, the error of link %1->%2 is %3 times its standard deviation, over %4=%5.")
+								.arg(link.from()).arg(link.to()).arg(ratio, 0, 'f', 1)
+								.arg(Parameters::kRGBDOptimizeMaxError().c_str()).arg(optimizationMaxError);
+					}
+				}
+				else if(sessions.size() > 1 && optimizer->epsilon() != 0.0 && iterationsDone >= optimizer->iterations())
+				{
+					// The errors are not checked (RGBD/OptimizeMaxError=0), at least check convergence
+					problem = tr("Graph optimization did not converge in %1 iterations (%2).")
+							.arg(iterationsDone).arg(Parameters::kOptimizerIterations().c_str());
+				}
+				if(!problem.isEmpty())
+				{
+					initialGuessPerSessionSuggested_ = true;
+					UWARN("%s", problem.toStdString().c_str());
+					QMessageBox::warning(this, tr("Graph optimization"),
+							problem + tr(" On large graphs with multiple sessions, the poses initialized from "
+							   "the links can be too far from the solution, and the optimization may not converge "
+							   "or converge to a wrong one. Try enabling \"Initial guess per session\" in the "
+							   "Graph optimization panel. If the problem stays, a link may be wrong."));
+				}
+			}
 			if(posesOut.size() && finalPoses.empty())
 			{
 				UWARN("Optimization failed... (poses=%d, links=%d).", (int)posesOut.size(), (int)linksOut.size());

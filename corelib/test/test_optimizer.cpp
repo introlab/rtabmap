@@ -467,6 +467,79 @@ TEST_P(OptimizerBackendTest, OptimizeIncrementalConsistentChain)
 	}
 }
 
+TEST_P(OptimizerBackendTest, InitialGuessPerSessionPlacesOptimizedSessions)
+{
+	// Two sessions, each a square loop whose odometry turns 110 deg instead of
+	// 90 deg at each corner, closed by a loop closure, and linked to each other
+	// by one link. Poses chained from the root (odometry first) keep the drift,
+	// while the initial guess per session has each session optimized alone, and
+	// placed relative to the other with the link between them.
+	const Transform step(1.0f, 0, 0, 0, 0, 110.0f*float(M_PI)/180.0f);
+	cv::Mat odomInf = cv::Mat::eye(6, 6, CV_64FC1);
+	cv::Mat loopInf = cv::Mat::eye(6, 6, CV_64FC1) * 100.0;
+	std::map<int, Transform> poses;
+	std::multimap<int, Link> links;
+	std::map<int, int> mapIds;
+	for(int s=0; s<2; ++s)
+	{
+		const int first = 1 + s*5;
+		Transform odom = Transform(0, 0, 0, 0, 0, 0);
+		for(int i=0; i<5; ++i)
+		{
+			poses.insert(std::make_pair(first+i, odom)); // each session in its own odometry frame
+			mapIds.insert(std::make_pair(first+i, s));
+			if(i>0)
+			{
+				links.insert(std::make_pair(first+i-1, Link(first+i-1, first+i, Link::kNeighbor, step, odomInf)));
+			}
+			odom = odom * step;
+		}
+		links.insert(std::make_pair(first+4, Link(first+4, first, Link::kGlobalClosure, Transform::getIdentity(), loopInf)));
+	}
+	// Session 2 starts 10 m in front of session 1's first node
+	links.insert(std::make_pair(1, Link(1, 6, Link::kUserClosure, Transform(10.0f, 0, 0, 0, 0, 0), loopInf)));
+
+	std::map<int, Transform> chained;
+	std::multimap<int, Link> linksOut;
+	opt_->getConnectedGraph(1, poses, links, chained, linksOut);
+	ASSERT_EQ(10u, chained.size());
+
+	std::map<int, Transform> guess = opt_->computeInitialGuessPerSession(1, chained, linksOut, mapIds);
+	ASSERT_EQ(chained.size(), guess.size());
+	EXPECT_EQ(chained.at(1).prettyPrint(), guess.at(1).prettyPrint()) << "the root keeps its pose";
+
+	// Each session has the shape of the session optimized alone
+	for(int s=0; s<2; ++s)
+	{
+		const int first = 1 + s*5;
+		std::map<int, Transform> sessionPoses;
+		std::multimap<int, Link> sessionLinks;
+		for(int i=0; i<5; ++i) sessionPoses.insert(*poses.find(first+i));
+		for(const auto & kv : links) if(mapIds.at(kv.second.from()) == s && mapIds.at(kv.second.to()) == s) sessionLinks.insert(kv);
+		std::map<int, Transform> sessionChained;
+		std::multimap<int, Link> sessionLinksOut;
+		opt_->getConnectedGraph(first, sessionPoses, sessionLinks, sessionChained, sessionLinksOut);
+		std::map<int, Transform> alone = opt_->optimize(first, sessionChained, sessionLinksOut);
+		ASSERT_EQ(5u, alone.size());
+		// TORO's result is not exactly repeatable (it varies by a few cm depending
+		// on the tests run before), so only the other checks are done for it.
+		for(int i=1; i<5 && GetParam() != Optimizer::kTypeTORO; ++i)
+		{
+			SCOPED_TRACE(uFormat("session %d node %d", s, first+i));
+			const Transform expected = alone.at(first).inverse() * alone.at(first+i);
+			const Transform actual = guess.at(first).inverse() * guess.at(first+i);
+			EXPECT_LT((expected.inverse() * actual).getNorm(), 0.01f) << "expected=" << expected.prettyPrint() << " actual=" << actual.prettyPrint();
+		}
+		// unlike the chained poses, which have the drift: the loop is not closed
+		const Transform loopChained = chained.at(first+4).inverse() * chained.at(first);
+		const Transform loopGuess = guess.at(first+4).inverse() * guess.at(first);
+		EXPECT_GT(loopChained.getNorm(), 0.5f) << optimizerTypeName(GetParam());
+		EXPECT_LT(loopGuess.getNorm(), loopChained.getNorm()/5.0f) << optimizerTypeName(GetParam());
+	}
+	// Sessions placed with the link between them
+	EXPECT_LT((guess.at(1).inverse() * guess.at(6)).getDistance(Transform(10.0f, 0, 0, 0, 0, 0)), 0.01f);
+}
+
 INSTANTIATE_TEST_SUITE_P(
 		AllPoseGraphBackends,
 		OptimizerBackendTest,

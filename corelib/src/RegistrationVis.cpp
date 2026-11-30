@@ -1785,19 +1785,19 @@ Transform RegistrationVis::computeTransformationImpl(
 						else
 						{
 							msg = uFormat("Variance is too high! (Max %s=%f, variance=%f)", Parameters::kVisEpipolarGeometryVar().c_str(), _epipolarGeometryVar, variance);
-							UINFO("%s", msg.c_str());
+							UDEBUG("%s", msg.c_str());
 						}
 					}
 					else
 					{
 						msg = uFormat("Not enough inliers %d < %d", (int)inliers3D.size(), _minInliers);
-						UINFO("%s", msg.c_str());
+						UDEBUG("%s", msg.c_str());
 					}
 				}
 				else
 				{
 					msg = uFormat("No camera transform found");
-					UINFO("%s", msg.c_str());
+					UDEBUG("%s", msg.c_str());
 				}
 			}
 			else 
@@ -1935,7 +1935,7 @@ Transform RegistrationVis::computeTransformationImpl(
 					{
 						msg = uFormat("Not enough inliers %d/%d (matches=%d) between %d and %d",
 								(int)inliers.size(), _minInliers, (int)matches.size(), fromSignature.id(), toSignature.id());
-						UINFO("%s", msg.c_str());
+						UDEBUG("%s", msg.c_str());
 					}
 					else if(this->force3DoF())
 					{
@@ -1946,7 +1946,7 @@ Transform RegistrationVis::computeTransformationImpl(
 				{
 					msg = uFormat("Not enough features in images (old=%d, new=%d, min=%d)",
 							(int)fromSignature.getWords3().size(), (int)toSignature.getWords().size(), _minInliers);
-					UINFO("%s", msg.c_str());
+					UDEBUG("%s", msg.c_str());
 				}
 			}
 
@@ -1989,7 +1989,7 @@ Transform RegistrationVis::computeTransformationImpl(
 				{
 					msg = uFormat("Not enough inliers %d/%d (matches=%d) between %d and %d",
 							(int)inliers.size(), _minInliers, (int)matches.size(), fromSignature.id(), toSignature.id());
-					UINFO("%s", msg.c_str());
+					UDEBUG("%s", msg.c_str());
 				}
 				else if(this->force3DoF())
 				{
@@ -2000,7 +2000,7 @@ Transform RegistrationVis::computeTransformationImpl(
 			{
 				msg = uFormat("Not enough 3D features in images (old=%d, new=%d, min=%d)",
 						(int)fromSignature.getWords3().size(), (int)toSignature.getWords3().size(), _minInliers);
-				UINFO("%s", msg.c_str());
+				UDEBUG("%s", msg.c_str());
 			}
 		}
 
