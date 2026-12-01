@@ -6764,23 +6764,22 @@ Signature * Memory::createSignature(const SensorData & inputData, const Transfor
 		UDEBUG("Generate 3D words using odometry (%s=true and words3DValid=%d/%d)",
 				Parameters::kMemStereoFromMotion().c_str(), words3DValid, (int)words3D.size());
 		Signature * previousS = _signatures.rbegin()->second;
-		if(previousS->getWords().size() > 8 && words.size() > 8 && !previousS->getPose().isNull())
+		// The previous node's keypoints must come from a single calibrated camera too (its
+		// own camera model is used, the camera may have moved relative to the base).
+		if(previousS->sensorData().cameraModels().size() != 1 ||
+		   !previousS->sensorData().cameraModels()[0].isValidForProjection())
+		{
+			UERROR("Cannot generate 3D words using odometry (%s=true) for node %d: previous node %d "
+				   "should have a single valid camera model (it has %d camera models, %d stereo camera models).",
+				   Parameters::kMemStereoFromMotion().c_str(), id, previousS->id(),
+				   (int)previousS->sensorData().cameraModels().size(),
+				   (int)previousS->sensorData().stereoCameraModels().size());
+		}
+		else if(previousS->getWords().size() > 8 && words.size() > 8 && !previousS->getPose().isNull())
 		{
 			UDEBUG("Previous pose(%d) = %s", previousS->id(), previousS->getPose().prettyPrint().c_str());
 			UDEBUG("Current pose(%d) = %s", id, pose.prettyPrint().c_str());
 			Transform cameraTransform = pose.inverse() * previousS->getPose();
-			// generateWords3DMono() converts this base motion to camera motion with the
-			// current local transform on both sides. Swap in the previous node's local
-			// transform on its side, so that the camera motion (and the odometry scale
-			// derived from it) stays right when the camera moves relative to the base
-			// between the two nodes (e.g., a camera on a moving head or arm).
-			if(previousS->sensorData().cameraModels().size() == 1 &&
-			   !previousS->sensorData().cameraModels()[0].localTransform().isNull())
-			{
-				cameraTransform = cameraTransform *
-					previousS->sensorData().cameraModels()[0].localTransform() *
-					cameraModels[0].localTransform().inverse();
-			}
 
 			Signature cpPrevious(2);
 			// IDs should be unique so that registration doesn't override them
@@ -6850,6 +6849,7 @@ Signature * Memory::createSignature(const SensorData & inputData, const Transfor
 					currentWords,
 					previousWords,
 					cameraModels[0],
+					previousS->sensorData().cameraModels()[0],
 					cameraTransform,
 					reprojError,
 					0.99f,
