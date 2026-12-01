@@ -473,6 +473,9 @@ pcl::PointXYZINormal RTABMAP_CORE_EXPORT&#160;</td><td class="memItemRight" vali
 <tr class="memitem:ad39c276b0545aba05c405155ec5d729c" id="r_ad39c276b0545aba05c405155ec5d729c"><td class="memItemLeft" align="right" valign="top"><a id="ad39c276b0545aba05c405155ec5d729c" name="ad39c276b0545aba05c405155ec5d729c"></a>
 std::map&lt; int, cv::Point3f &gt; RTABMAP_CORE_EXPORT&#160;</td><td class="memItemRight" valign="bottom"><b>generateWords3DMono</b> (const std::map&lt; int, cv::KeyPoint &gt; &amp;kpts, const std::map&lt; int, cv::KeyPoint &gt; &amp;previousKpts, const <a class="el" href="classrtabmap_1_1CameraModel.html">CameraModel</a> &amp;cameraModel, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &amp;cameraTransform, float ransacReprojThreshold=3.0f, float ransacConfidence=0.99f, int varianceMedianRatio=4, const std::map&lt; int, cv::Point3f &gt; &amp;refGuess3D=std::map&lt; int, cv::Point3f &gt;(), double *variance=0, std::vector&lt; int &gt; *matchesOut=0)</td></tr>
 <tr class="separator:ad39c276b0545aba05c405155ec5d729c"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5c24b4ea997c6edfc73f6a014da12e13" id="r_a5c24b4ea997c6edfc73f6a014da12e13"><td class="memItemLeft" align="right" valign="top">std::map&lt; int, cv::Point3f &gt; RTABMAP_CORE_EXPORT&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacertabmap_1_1util3d.html#a5c24b4ea997c6edfc73f6a014da12e13">generateWords3DMono</a> (const std::map&lt; int, cv::KeyPoint &gt; &amp;kpts, const std::map&lt; int, cv::KeyPoint &gt; &amp;previousKpts, const <a class="el" href="classrtabmap_1_1CameraModel.html">CameraModel</a> &amp;refCameraModel, const <a class="el" href="classrtabmap_1_1CameraModel.html">CameraModel</a> &amp;nextCameraModel, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &amp;cameraTransform, float ransacReprojThreshold=3.0f, float ransacConfidence=0.99f, int varianceMedianRatio=4, const std::map&lt; int, cv::Point3f &gt; &amp;refGuess3D=std::map&lt; int, cv::Point3f &gt;(), double *variance=0, std::vector&lt; int &gt; *matchesOut=0)</td></tr>
+<tr class="memdesc:a5c24b4ea997c6edfc73f6a014da12e13"><td class="mdescLeft">&#160;</td><td class="mdescRight">Triangulates 3D words from two monocular views by epipolar geometry.  <br /></td></tr>
+<tr class="separator:a5c24b4ea997c6edfc73f6a014da12e13"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:acc3c59044fcfdb8cc1fba8a41a0e9eab" id="r_acc3c59044fcfdb8cc1fba8a41a0e9eab"><td class="memItemLeft" align="right" valign="top">std::multimap&lt; int, cv::KeyPoint &gt; RTABMAP_CORE_EXPORT&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacertabmap_1_1util3d.html#acc3c59044fcfdb8cc1fba8a41a0e9eab">aggregate</a> (const std::list&lt; int &gt; &amp;wordIds, const std::vector&lt; cv::KeyPoint &gt; &amp;keypoints)</td></tr>
 <tr class="memdesc:acc3c59044fcfdb8cc1fba8a41a0e9eab"><td class="mdescLeft">&#160;</td><td class="mdescRight">Aggregates word IDs and corresponding keypoints into a multimap.  <br /></td></tr>
 <tr class="separator:acc3c59044fcfdb8cc1fba8a41a0e9eab"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -5551,6 +5554,102 @@ With <code>fillToBorder</code> enabled, the current implementation only fills up
   </table>
   </dd>
 </dl>
+
+</div>
+</div>
+<a id="a5c24b4ea997c6edfc73f6a014da12e13" name="a5c24b4ea997c6edfc73f6a014da12e13"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a5c24b4ea997c6edfc73f6a014da12e13">&#9670;&#160;</a></span>generateWords3DMono()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::map&lt; int, cv::Point3f &gt; RTABMAP_CORE_EXPORT rtabmap::util3d::generateWords3DMono </td>
+          <td>(</td>
+          <td class="paramtype">const std::map&lt; int, cv::KeyPoint &gt; &amp;&#160;</td>
+          <td class="paramname"><em>kpts</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::map&lt; int, cv::KeyPoint &gt; &amp;&#160;</td>
+          <td class="paramname"><em>previousKpts</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="classrtabmap_1_1CameraModel.html">CameraModel</a> &amp;&#160;</td>
+          <td class="paramname"><em>refCameraModel</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="classrtabmap_1_1CameraModel.html">CameraModel</a> &amp;&#160;</td>
+          <td class="paramname"><em>nextCameraModel</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype"><a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &amp;&#160;</td>
+          <td class="paramname"><em>cameraTransform</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">float&#160;</td>
+          <td class="paramname"><em>ransacReprojThreshold</em> = <code>3.0f</code>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">float&#160;</td>
+          <td class="paramname"><em>ransacConfidence</em> = <code>0.99f</code>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">int&#160;</td>
+          <td class="paramname"><em>varianceMedianRatio</em> = <code>4</code>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::map&lt; int, cv::Point3f &gt; &amp;&#160;</td>
+          <td class="paramname"><em>refGuess3D</em> = <code>std::map&lt;&#160;int,&#160;cv::Point3f&#160;&gt;()</code>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double *&#160;</td>
+          <td class="paramname"><em>variance</em> = <code>0</code>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::vector&lt; int &gt; *&#160;</td>
+          <td class="paramname"><em>matchesOut</em> = <code>0</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Triangulates 3D words from two monocular views by epipolar geometry. </p>
+<p>Same as the overload above (which uses the same camera model for both views), but each view has its own camera model, e.g. when the camera moved relative to the base frame between the two views (camera on a moving head or arm) or when the two views come from different cameras.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">kpts</td><td>Keypoints of the ref view (by word ID). </td></tr>
+    <tr><td class="paramname">previousKpts</td><td>Keypoints of the next view (by word ID). </td></tr>
+    <tr><td class="paramname">refCameraModel</td><td><a class="el" href="classrtabmap_1_1Camera.html">Camera</a> model of the ref view. Its camera matrix is used for the five-point algorithm. </td></tr>
+    <tr><td class="paramname">nextCameraModel</td><td><a class="el" href="classrtabmap_1_1Camera.html">Camera</a> model of the next view. If its intrinsics are not the same as the ref ones, its keypoints are converted to the ref image coordinates before the five-point algorithm. </td></tr>
+    <tr><td class="paramname">cameraTransform</td><td>In: motion guess (pose of the next base frame in the ref base frame), used for the scale, or null. Out: estimated motion (pose of the next base frame in the ref base frame). </td></tr>
+  </table>
+  </dd>
+</dl>
+<dl class="section return"><dt>Returns</dt><dd>The 3D words in the ref base frame. </dd></dl>
 
 </div>
 </div>

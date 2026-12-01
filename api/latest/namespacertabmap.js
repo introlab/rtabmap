@@ -137,6 +137,7 @@ var namespacertabmap =
       [ "generateKeypoints3DDepth", "namespacertabmap_1_1util3d.html#a4f938d094d62997e0fb5d53c59f7ef82", null ],
       [ "generateKeypoints3DDisparity", "namespacertabmap_1_1util3d.html#af34bc7763a1e077a3520f4952ed9d196", null ],
       [ "generateKeypoints3DStereo", "namespacertabmap_1_1util3d.html#a7d48db86fe2f0cfc9abc974a66be8695", null ],
+      [ "generateWords3DMono", "namespacertabmap_1_1util3d.html#a5c24b4ea997c6edfc73f6a014da12e13", null ],
       [ "aggregate", "namespacertabmap_1_1util3d.html#acc3c59044fcfdb8cc1fba8a41a0e9eab", null ],
       [ "commonFiltering", "namespacertabmap_1_1util3d.html#a7edd91750858112fd161f0ed30af7f45", null ],
       [ "commonFiltering", "namespacertabmap_1_1util3d.html#ad02c78c4d3ca36fa9a27a845540ebe55", null ],
