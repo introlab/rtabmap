@@ -755,3 +755,73 @@ TEST(RegistrationVisTest, DISABLED_CaptureGoldenTransforms)
 	printFmOfDist("rgbd", rgbdFrom, rgbdTo);
 	printFmOfDist("stereo", stereoFrom, stereoTo);
 }
+
+// Vis/EstimationType=2 (epipolar geometry) between two signatures whose camera
+// moved relative to the base frame (e.g., camera on a moving head panning and
+// translating): the returned transform must be the base motion, so each
+// signature's own camera local transform must be used. Words are already
+// matched (same IDs, no descriptors) to only test the motion estimation.
+TEST(RegistrationVisTest, EpipolarWithCameraMovingOnBase)
+{
+	const Transform localTransformFrom = Transform(0.3f, -0.1f, 0.5f, 0, 0, 0) * CameraModel::opticalRotation();
+	const Transform localTransformTo = Transform(0.3f, -0.25f, 0.55f, 0, 0, 0.1f) * CameraModel::opticalRotation();
+	const CameraModel modelFrom(300.0, 300.0, 160.0, 120.0, localTransformFrom, 0, cv::Size(320, 240));
+	const CameraModel modelTo(300.0, 300.0, 160.0, 120.0, localTransformTo, 0, cv::Size(320, 240));
+	const Transform baseMotion(0.15f, 0.05f, 0.0f, 0.0f, 0.0f, 0.15f); // pose of "to" base frame in "from" base frame
+	const Transform cameraMotion = localTransformFrom.inverse() * baseMotion * localTransformTo;
+
+	std::multimap<int, int> words;
+	std::vector<cv::KeyPoint> kptsFrom, kptsTo;
+	std::vector<cv::Point3f> words3From, words3To;
+	cv::RNG rng(42);
+	for(int id=1; id<=200; ++id)
+	{
+		// in "from" camera frame
+		const cv::Point3f ptFrom(rng.uniform(-1.5f, 1.5f), rng.uniform(-1.0f, 1.0f), rng.uniform(2.0f, 5.0f));
+		const cv::Point3f ptTo = util3d::transformPoint(ptFrom, cameraMotion.inverse());
+		if(ptTo.z <= 0)
+		{
+			continue;
+		}
+		float uFrom, vFrom, uTo, vTo;
+		modelFrom.reproject(ptFrom.x, ptFrom.y, ptFrom.z, uFrom, vFrom);
+		modelTo.reproject(ptTo.x, ptTo.y, ptTo.z, uTo, vTo);
+		if(modelFrom.inFrame(uFrom, vFrom) && modelTo.inFrame(uTo, vTo))
+		{
+			words.insert(std::make_pair(id, (int)kptsFrom.size()));
+			kptsFrom.push_back(cv::KeyPoint(uFrom, vFrom, 3));
+			kptsTo.push_back(cv::KeyPoint(uTo, vTo, 3));
+			words3From.push_back(util3d::transformPoint(ptFrom, localTransformFrom));
+			words3To.push_back(util3d::transformPoint(ptTo, localTransformTo));
+		}
+	}
+	ASSERT_GT(words.size(), 50u);
+
+	SensorData dataFrom;
+	dataFrom.setCameraModel(modelFrom);
+	SensorData dataTo;
+	dataTo.setCameraModel(modelTo);
+	Signature from(dataFrom);
+	Signature to(dataTo);
+	from.setWords(words, kptsFrom, words3From, cv::Mat());
+	to.setWords(words, kptsTo, words3To, cv::Mat());
+
+	ParametersMap params;
+	params[Parameters::kVisEstimationType()] = "2";
+	params[Parameters::kVisPnPReprojError()] = "1";
+	RegistrationVis reg(params);
+	RegistrationInfo info;
+	const Transform t = reg.computeTransformation(from, to, Transform(), &info);
+
+	ASSERT_FALSE(t.isNull()) << info.rejectedMsg;
+	EXPECT_GT(info.inliers, 50);
+	float roll, pitch, yaw, gtRoll, gtPitch, gtYaw;
+	t.getEulerAngles(roll, pitch, yaw);
+	baseMotion.getEulerAngles(gtRoll, gtPitch, gtYaw);
+	EXPECT_NEAR(t.x(), baseMotion.x(), 0.005f);
+	EXPECT_NEAR(t.y(), baseMotion.y(), 0.005f);
+	EXPECT_NEAR(t.z(), baseMotion.z(), 0.005f);
+	EXPECT_NEAR(roll, gtRoll, 0.005f);
+	EXPECT_NEAR(pitch, gtPitch, 0.005f);
+	EXPECT_NEAR(yaw, gtYaw, 0.005f);
+}

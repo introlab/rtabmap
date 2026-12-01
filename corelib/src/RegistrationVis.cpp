@@ -1730,6 +1730,8 @@ Transform RegistrationVis::computeTransformationImpl(
 			{
 				UASSERT((fromSignature.sensorData().stereoCameraModels().size() == 1 && fromSignature.sensorData().stereoCameraModels()[0].isValidForProjection()) || (fromSignature.sensorData().cameraModels().size() == 1 && fromSignature.sensorData().cameraModels()[0].isValidForProjection()));
 				const CameraModel & cameraModel = fromSignature.sensorData().stereoCameraModels().size()?fromSignature.sensorData().stereoCameraModels()[0].left():fromSignature.sensorData().cameraModels()[0];
+				// "to" camera model may not be the same (e.g., camera moved relative to the base between both signatures)
+				const CameraModel & cameraModelTo = toSignature.sensorData().stereoCameraModels().size()?toSignature.sensorData().stereoCameraModels()[0].left():toSignature.sensorData().cameraModels()[0];
 
 				// we only need the camera transform, send guess words3 for scale estimation
 				Transform cameraTransform;
@@ -1756,6 +1758,7 @@ Transform RegistrationVis::computeTransformationImpl(
 						wordsA,
 						wordsB,
 						cameraModel,
+						cameraModelTo,
 						cameraTransform,
 						_PnPReprojError,
 						0.99f,

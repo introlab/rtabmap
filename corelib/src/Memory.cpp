@@ -6764,7 +6764,18 @@ Signature * Memory::createSignature(const SensorData & inputData, const Transfor
 		UDEBUG("Generate 3D words using odometry (%s=true and words3DValid=%d/%d)",
 				Parameters::kMemStereoFromMotion().c_str(), words3DValid, (int)words3D.size());
 		Signature * previousS = _signatures.rbegin()->second;
-		if(previousS->getWords().size() > 8 && words.size() > 8 && !previousS->getPose().isNull())
+		// The previous node's keypoints must come from a single calibrated camera too (its
+		// own camera model is used, the camera may have moved relative to the base).
+		if(previousS->sensorData().cameraModels().size() != 1 ||
+		   !previousS->sensorData().cameraModels()[0].isValidForProjection())
+		{
+			UERROR("Cannot generate 3D words using odometry (%s=true) for node %d: previous node %d "
+				   "should have a single valid camera model (it has %d camera models, %d stereo camera models).",
+				   Parameters::kMemStereoFromMotion().c_str(), id, previousS->id(),
+				   (int)previousS->sensorData().cameraModels().size(),
+				   (int)previousS->sensorData().stereoCameraModels().size());
+		}
+		else if(previousS->getWords().size() > 8 && words.size() > 8 && !previousS->getPose().isNull())
 		{
 			UDEBUG("Previous pose(%d) = %s", previousS->id(), previousS->getPose().prettyPrint().c_str());
 			UDEBUG("Current pose(%d) = %s", id, pose.prettyPrint().c_str());
@@ -6838,6 +6849,7 @@ Signature * Memory::createSignature(const SensorData & inputData, const Transfor
 					currentWords,
 					previousWords,
 					cameraModels[0],
+					previousS->sensorData().cameraModels()[0],
 					cameraTransform,
 					reprojError,
 					0.99f,
