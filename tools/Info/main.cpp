@@ -36,6 +36,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/utilite/UDirectory.h>
 #include "rtabmap/utilite/UFile.h"
 #include "rtabmap/utilite/UStl.h"
+#include "rtabmap/utilite/ULogger.h"
 
 using namespace rtabmap;
 
@@ -66,6 +67,9 @@ void showUsage()
 
 int main(int argc, char * argv[])
 {
+	ULogger::setType(ULogger::kTypeConsole);
+	ULogger::setLevel(ULogger::kError);
+
 	if(argc < 2)
 	{
 		showUsage();
@@ -81,7 +85,7 @@ int main(int argc, char * argv[])
 			++i;
 			if(i<argc-1 && argv[i][0] != '-')
 			{
-				otherDatabasePath = uReplaceChar(argv[i], '~', UDirectory::homeDir());
+				otherDatabasePath = UDirectory::expandHomeDir(argv[i]);
 				printf("Comparing with other database \"%s\"...\n", otherDatabasePath.c_str());
 			}
 			diff = true;
@@ -91,7 +95,7 @@ int main(int argc, char * argv[])
 			++i;
 			if(i<argc-1)
 			{
-				dumpFilePath = uReplaceChar(argv[i], '~', UDirectory::homeDir());
+				dumpFilePath = UDirectory::expandHomeDir(argv[i]);
 			}
 			else
 			{
@@ -101,7 +105,7 @@ int main(int argc, char * argv[])
 		}
 	}
 
-	std::string databasePath = uReplaceChar(argv[argc-1], '~', UDirectory::homeDir());
+	std::string databasePath = UDirectory::expandHomeDir(argv[argc-1]);
 	if(!UFile::exists(databasePath))
 	{
 		printf("Database \"%s\" doesn't exist!\n", databasePath.c_str());
@@ -402,8 +406,8 @@ int main(int argc, char * argv[])
 		std::cout << (uFormat("%s%fs\n", uPad("Total time:").c_str(), infoTotalTime));
 		std::cout << (uFormat("%s%d nodes and %d words (dim=%d type=%s)\n", uPad("LTM:").c_str(), (int)ids.size(), driver->getTotalDictionarySize(), wordsDim, wordsType==CV_8UC1?"8U":wordsType==CV_32FC1?"32F":uNumber2Str(wordsType).c_str()));
 		std::cout << (uFormat("%s%d nodes and %d words\n", uPad("WM:").c_str(), driver->getLastNodesSize(), driver->getLastDictionarySize()));
-		std::cout << (uFormat("%s%d poses and %d links\n", uPad("Global graph:").c_str(), odomPoses, links.size()));
-		std::cout << (uFormat("%s%d poses (x=%d->%d, y=%d->%d, z=%d->%d)\n", uPad("Optimized graph:").c_str(), (int)optimizedPoses.size(), links.size(), (int)min[0], (int)max[0], (int)min[1], (int)max[1], min[2], (int)max[2]));
+		std::cout << (uFormat("%s%d poses and %d links\n", uPad("Global graph:").c_str(), odomPoses, (int)links.size()));
+		std::cout << (uFormat("%s%d poses, %d links (x=%d->%d, y=%d->%d, z=%d->%d)\n", uPad("Optimized graph:").c_str(), (int)optimizedPoses.size(), (int)links.size(), (int)min[0], (int)max[0], (int)min[1], (int)max[1], (int)min[2], (int)max[2]));
 		std::cout << (uFormat("%s%d/%d [%s]\n", uPad("Maps in graph:").c_str(), (int)mapsLinkedToLastGraph.size(), sessions, sessionsInOptGraphStr.str().c_str()));
 		std::cout << (uFormat("%s%d poses\n", uPad("Ground truth:").c_str(), gtPoses));
 		std::cout << (uFormat("%s%d poses\n", uPad("GPS:").c_str(), gpsValues));
@@ -428,42 +432,42 @@ int main(int argc, char * argv[])
 		long total = 0;
 		long dbSize = UFile::length(driver->getUrl());
 		long mem = dbSize;
-		std::cout << (uFormat("%s%d %s\n", uPad("Database size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes"));
+		std::cout << (uFormat("%s%d %s\n", uPad("Database size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes"));
 		mem = driver->getNodesMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Nodes size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Nodes size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getLinksMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Links size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Links size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getImagesMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("RGB Images size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("RGB Images size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getDepthImagesMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Depth Images size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Depth Images size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getCalibrationsMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Calibrations size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Calibrations size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getGridsMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Grids size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Grids size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getLaserScansMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Scans size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Scans size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getUserDataMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("User data size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("User data size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getWordsMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Dictionary size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Dictionary size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getFeaturesMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Features size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Features size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = driver->getStatisticsMemoryUsed();
 		total+=mem;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Statistics size:").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Statistics size:").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		mem = dbSize - total;
-		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Other (indexing, unused):").c_str(), mem>1000000?mem/1000000:mem>1000?mem/1000:mem, mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
+		std::cout << (uFormat("%s%d %s\t(%.2f%%)\n", uPad("Other (indexing, unused):").c_str(), (int)(mem>1000000?mem/1000000:mem>1000?mem/1000:mem), mem>1000000?"MB":mem>1000?"KB":"Bytes", dbSize>0?double(mem)/double(dbSize)*100.0:0.0));
 		std::cout << ("\n");
 	}
 

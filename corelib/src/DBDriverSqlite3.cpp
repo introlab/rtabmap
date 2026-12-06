@@ -50,6 +50,56 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 namespace rtabmap {
 
+namespace {
+
+// Descriptors are saved as raw CV_8U (binary descriptors, blob size = descriptor_size),
+// raw CV_32F (blob size = 4 * descriptor_size) or quantized CV_32F (see quantizeDescriptors(),
+// blob size = 8 + descriptor_size (8 bits) or 8 + 2 * descriptor_size (16 bits)).
+cv::Mat blobToDescriptor(const void * blob, int blobSize, int descriptorSize)
+{
+	cv::Mat d;
+	if(blobSize == descriptorSize)
+	{
+		// CV_8U binary descriptors
+		d = cv::Mat(1, descriptorSize, CV_8U);
+		memcpy(d.data, blob, blobSize);
+	}
+	else if(blobSize == descriptorSize*int(sizeof(float)))
+	{
+		// CV_32F
+		d = cv::Mat(1, descriptorSize, CV_32F);
+		memcpy(d.data, blob, blobSize);
+	}
+	else if(blobSize > 0 && quantizedDescriptorBits(blobSize, descriptorSize) != 0)
+	{
+		// CV_32F quantized on 8 or 16 bits
+		d = dequantizeDescriptors(cv::Mat(1, blobSize, CV_8UC1, (void*)blob), descriptorSize);
+	}
+	else
+	{
+		UFATAL("Saved buffer size (%d bytes) is not the same as descriptor size (%d)", blobSize, descriptorSize);
+	}
+	return d;
+}
+
+// Returns the descriptor as it should be saved: quantized if enabled and readable
+// by the database version (>= 0.25), otherwise the descriptor itself.
+cv::Mat descriptorToBlob(const cv::Mat & descriptor, int quantization, const std::string & dbVersion)
+{
+	UASSERT(descriptor.empty() || descriptor.type() == CV_32F || descriptor.type() == CV_8U);
+	UASSERT(descriptor.empty() || (descriptor.rows == 1 && descriptor.isContinuous()));
+	if(quantization > 0 &&
+	   descriptor.type() == CV_32F &&
+	   descriptor.cols > 4 &&
+	   uStrNumCmp(dbVersion, "0.25.0") >= 0)
+	{
+		return quantizeDescriptors(descriptor, quantization);
+	}
+	return descriptor;
+}
+
+}  // namespace
+
 DBDriverSqlite3::DBDriverSqlite3(const ParametersMap & parameters) :
 	DBDriver(parameters),
 	_ppDb(0),
@@ -394,6 +444,7 @@ bool DBDriverSqlite3::connectDatabaseQuery(const std::string & url, bool overwri
 		// Create the database
 		std::string schema = DATABASESCHEMA_SQL;
 		std::string targetVersion = this->getTargetVersion();
+		bool targetSchemaFound = false;
 		if(!targetVersion.empty())
 		{
 			// search for schema with version <= target version
@@ -406,7 +457,9 @@ bool DBDriverSqlite3::connectDatabaseQuery(const std::string & url, bool overwri
 			schemas.push_back(std::make_pair("0.18.3", DATABASESCHEMA_0_18_3_SQL));
 			schemas.push_back(std::make_pair("0.20.0", DATABASESCHEMA_0_20_0_SQL));
 			schemas.push_back(std::make_pair("0.22.0", DATABASESCHEMA_0_22_0_SQL));
-			schemas.push_back(std::make_pair(uNumber2Str(RTABMAP_VERSION_MAJOR)+"."+uNumber2Str(RTABMAP_VERSION_MINOR), DATABASESCHEMA_SQL));
+			// Version from which the current schema (DatabaseSchema.sql.in) is used: update it
+			// when the schema changes (with the previous one saved in backward_compatibility).
+			schemas.push_back(std::make_pair("0.23.0", DATABASESCHEMA_SQL));
 			for(size_t i=0; i<schemas.size(); ++i)
 			{
 				if(uStrNumCmp(targetVersion, schemas[i].first) < 0)
@@ -420,11 +473,38 @@ bool DBDriverSqlite3::connectDatabaseQuery(const std::string & url, bool overwri
 				else
 				{
 					schema = schemas[i].second;
+					targetSchemaFound = true;
 				}
 			}
 		}
 		schema = uHex2Str(schema);
 		this->executeNoResultQuery(schema.c_str());
+
+		if(targetSchemaFound && uStrNumCmp(targetVersion, RTABMAP_VERSION) < 0)
+		{
+			// The schema is the one of the target version, but it saves the version of its
+			// backward compatibility file, or the current version for the current schema:
+			// save the target version instead (e.g., 0.21.2 instead of 0.20.0, or 0.23.10
+			// instead of 0.24.5), so that the database is read like one created by that version.
+			std::list<std::string> numbers = uSplit(targetVersion, '.');
+			bool valid = !numbers.empty() && numbers.size() <= 3;
+			for(std::list<std::string>::iterator iter=numbers.begin(); valid && iter!=numbers.end(); ++iter)
+			{
+				valid = uIsInteger(*iter, false);
+			}
+			if(valid)
+			{
+				while(numbers.size() < 3)
+				{
+					numbers.push_back("0");
+				}
+				this->executeNoResultQuery(uFormat("UPDATE Admin SET version='%s';", uJoin(numbers, ".").c_str()));
+			}
+			else
+			{
+				UWARN("Target version \"%s\" is not a valid version (major.minor.patch), the database version is the one of its schema.", targetVersion.c_str());
+			}
+		}
 	}
 	UASSERT(this->getDatabaseVersionQuery(_version)); // must be true!
 	UINFO("Database version = %s", _version.c_str());
@@ -3532,13 +3612,13 @@ void DBDriverSqlite3::loadLastNodesQuery(std::list<Signature *> & nodes, bool lo
 		rc = sqlite3_finalize(ppStmt);
 		UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
 
-		ULOGGER_DEBUG("Loading %d signatures...", ids.size());
+		ULOGGER_DEBUG("Loading %d signatures...", (int)ids.size());
 		this->loadSignaturesQuery(ids, nodes, loadWordIdsOnly);
-		ULOGGER_DEBUG("loaded=%d, Time=%fs", nodes.size(), timer.ticks());
+		ULOGGER_DEBUG("loaded=%d, Time=%fs", (int)nodes.size(), timer.ticks());
 	}
 }
 
-void DBDriverSqlite3::loadQuery(VWDictionary & dictionary, bool lastStateOnly) const
+void DBDriverSqlite3::loadQuery(VWDictionary & dictionary, bool lastStateOnly, bool idsOnly) const
 {
 	ULOGGER_DEBUG("");
 	if(_ppDb)
@@ -3552,7 +3632,12 @@ void DBDriverSqlite3::loadQuery(VWDictionary & dictionary, bool lastStateOnly) c
 		std::list<VisualWord *> visualWords;
 
 		// Get the visual words
-		query << "SELECT id, descriptor_size, descriptor FROM Word ";
+		query << "SELECT id";
+		if(!idsOnly)
+		{
+			query << ", descriptor_size, descriptor";
+		}
+		query << " FROM Word ";
 		if(lastStateOnly)
 		{
 			if(uStrNumCmp(_version, "0.11.11") >= 0)
@@ -3581,27 +3666,14 @@ void DBDriverSqlite3::loadQuery(VWDictionary & dictionary, bool lastStateOnly) c
 			int index=0;
 			id = sqlite3_column_int(ppStmt, index++); 			// VisualWord Id
 
-			descriptorSize = sqlite3_column_int(ppStmt, index++); // VisualWord descriptor size
-			descriptor = sqlite3_column_blob(ppStmt, index); 	// VisualWord descriptor array
-			dRealSize = sqlite3_column_bytes(ppStmt, index++);
-
 			cv::Mat d;
-			if(dRealSize == descriptorSize)
-			{
-				// CV_8U binary descriptors
-				d = cv::Mat(1, descriptorSize, CV_8U);
-			}
-			else if(dRealSize/int(sizeof(float)) == descriptorSize)
-			{
-				// CV_32F
-				d = cv::Mat(1, descriptorSize, CV_32F);
-			}
-			else
-			{
-				UFATAL("Saved buffer size (%d bytes) is not the same as descriptor size (%d)", dRealSize, descriptorSize);
-			}
+			if(!idsOnly) {
+				descriptorSize = sqlite3_column_int(ppStmt, index++); // VisualWord descriptor size
+				descriptor = sqlite3_column_blob(ppStmt, index); 	// VisualWord descriptor array
+				dRealSize = sqlite3_column_bytes(ppStmt, index++);
 
-			memcpy(d.data, descriptor, dRealSize);
+				d = blobToDescriptor(descriptor, dRealSize, descriptorSize);
+			}
 			VisualWord * vw = new VisualWord(id, d);
 			vw->setSaved(true);
 			dictionary.addWord(vw);
@@ -3617,11 +3689,11 @@ void DBDriverSqlite3::loadQuery(VWDictionary & dictionary, bool lastStateOnly) c
 		rc = sqlite3_finalize(ppStmt);
 		UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
 
-		// Get Last word id
-		getLastWordId(id);
+		// Get Last word id (query directly: _dbSafeAccessMutex is already locked by DBDriver::load())
+		getLastIdQuery("Word", id);
 		dictionary.setLastWordId(id);
 
-		if(uStrNumCmp(_version, "0.23.0") >= 0) {
+		if(!idsOnly && uStrNumCmp(_version, "0.23.0") >= 0) {
 			// load dictionary index
 			std::stringstream query3;
 			query3 << "SELECT dictionary_index "
@@ -3646,8 +3718,15 @@ void DBDriverSqlite3::loadQuery(VWDictionary & dictionary, bool lastStateOnly) c
 				dataSize = sqlite3_column_bytes(ppStmt, index++);
 				if(dataSize>4 && data)
 				{
-					UDEBUG("A flann index was saved in the database (size=%ld).", dataSize);
-					dictionary.deserializeIndex((const unsigned char*)data, dataSize);
+					UDEBUG("A flann index was saved in the database (size=%ld).", (long)dataSize);
+					if(!dictionary.deserializeIndex((const unsigned char*)data, dataSize))
+					{
+						UERROR("Failed to deserialize dictionary's index! See previous logs for reason.");
+					}
+					else
+					{
+						UINFO("Sucessfully loaded dictionary's index.");
+					}
 				}
 				else {
 					UDEBUG("No flann index was saved in the database.");
@@ -3667,9 +3746,9 @@ void DBDriverSqlite3::loadQuery(VWDictionary & dictionary, bool lastStateOnly) c
 }
 
 //may be slower than the previous version but don't have a limit of words that can be loaded at the same time
-void DBDriverSqlite3::loadWordsQuery(const std::set<int> & wordIds, std::list<VisualWord *> & vws) const
+void DBDriverSqlite3::loadWordsQuery(const std::set<int> & wordIds, std::list<VisualWord *> & vws, bool missingWordsExpected) const
 {
-	ULOGGER_DEBUG("size=%d", wordIds.size());
+	ULOGGER_DEBUG("size=%d", (int)wordIds.size());
 	if(_ppDb && wordIds.size())
 	{
 		std::string type;
@@ -3707,23 +3786,7 @@ void DBDriverSqlite3::loadWordsQuery(const std::set<int> & wordIds, std::list<Vi
 				descriptor = sqlite3_column_blob(ppStmt, index); 	// VisualWord descriptor array
 				dRealSize = sqlite3_column_bytes(ppStmt, index++);
 
-				cv::Mat d;
-				if(dRealSize == descriptorSize)
-				{
-					// CV_8U binary descriptors
-					d = cv::Mat(1, descriptorSize, CV_8U);
-				}
-				else if(dRealSize/int(sizeof(float)) == descriptorSize)
-				{
-					// CV_32F
-					d = cv::Mat(1, descriptorSize, CV_32F);
-				}
-				else
-				{
-					UFATAL("Saved buffer size (%d bytes) is not the same as descriptor size (%d)", dRealSize, descriptorSize);
-				}
-
-				memcpy(d.data, descriptor, dRealSize);
+				cv::Mat d = blobToDescriptor(descriptor, dRealSize, descriptorSize);
 				dRealSizeTotal+=dRealSize;
 				VisualWord * vw = new VisualWord(*iter, d);
 				if(vw)
@@ -3757,7 +3820,15 @@ void DBDriverSqlite3::loadWordsQuery(const std::set<int> & wordIds, std::list<Vi
 					UDEBUG("Not found word %d", *iter);
 				}
 			}
-			UERROR("Query (%d) doesn't match loaded words (%d)", wordIds.size(), loaded.size());
+			if(missingWordsExpected)
+			{
+				UDEBUG("%d/%d words not found in the database (expected by the caller)",
+					(int)(wordIds.size() - loaded.size()), (int)wordIds.size());
+			}
+			else
+			{
+				UERROR("Query (%d) doesn't match loaded words (%d)", (int)wordIds.size(), (int)loaded.size());
+			}
 		}
 	}
 }
@@ -3884,6 +3955,8 @@ void DBDriverSqlite3::loadWordsQuery(std::list<Signature *> & signatures) const
 		UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
 
 		float nanFloat = std::numeric_limits<float>::quiet_NaN ();
+		const bool hasOctave = uStrNumCmp(_version, "0.12.0") >= 0;
+		const bool hasDescriptor = uStrNumCmp(_version, "0.11.2") >= 0;
 
 		for(std::list<Signature*>::const_iterator iter=signatures.begin(); iter!=signatures.end(); ++iter)
 		{
@@ -3915,7 +3988,7 @@ void DBDriverSqlite3::loadWordsQuery(std::list<Signature *> & signatures) const
 				kpt.size = sqlite3_column_int(ppStmt, index++);
 				kpt.angle = sqlite3_column_double(ppStmt, index++);
 				kpt.response = sqlite3_column_double(ppStmt, index++);
-				if(uStrNumCmp(_version, "0.12.0") >= 0)
+				if(hasOctave)
 				{
 					kpt.octave = sqlite3_column_int(ppStmt, index++);
 				}
@@ -3959,7 +4032,7 @@ void DBDriverSqlite3::loadWordsQuery(std::list<Signature *> & signatures) const
 					allWords3NaN = false;
 				}
 
-				if(uStrNumCmp(_version, "0.11.2") >= 0)
+				if(hasDescriptor)
 				{
 					descriptorSize = sqlite3_column_int(ppStmt, index++); // VisualWord descriptor size
 					descriptor = sqlite3_column_blob(ppStmt, index); 	// VisualWord descriptor array
@@ -3967,25 +4040,7 @@ void DBDriverSqlite3::loadWordsQuery(std::list<Signature *> & signatures) const
 
 					if(descriptor && descriptorSize>0 && dRealSize>0)
 					{
-						cv::Mat d;
-						if(dRealSize == descriptorSize)
-						{
-							// CV_8U binary descriptors
-							d = cv::Mat(1, descriptorSize, CV_8U);
-						}
-						else if(dRealSize/int(sizeof(float)) == descriptorSize)
-						{
-							// CV_32F
-							d = cv::Mat(1, descriptorSize, CV_32F);
-						}
-						else
-						{
-							UFATAL("Saved buffer size (%d bytes) is not the same as descriptor size (%d)", dRealSize, descriptorSize);
-						}
-
-						memcpy(d.data, descriptor, dRealSize);
-
-						descriptors.push_back(d);
+						descriptors.push_back(blobToDescriptor(descriptor, dRealSize, descriptorSize));
 					}
 				}
 
@@ -4343,7 +4398,7 @@ void DBDriverSqlite3::loadLinksQuery(std::list<Signature *> & signatures) const
 
 void DBDriverSqlite3::updateQuery(const std::list<Signature *> & nodes, bool updateTimestamp) const
 {
-	UDEBUG("nodes = %d, updateTimestamp = %s", nodes.size(), updateTimestamp?"true":"false");
+	UDEBUG("nodes = %d, updateTimestamp = %s", (int)nodes.size(), updateTimestamp?"true":"false");
 	if(_ppDb && nodes.size())
 	{
 		UTimer timer;
@@ -4651,10 +4706,18 @@ void DBDriverSqlite3::saveQuery(const std::list<Signature *> & signatures)
 			query = queryStepSensorData();
 			rc = sqlite3_prepare_v2(_ppDb, query.c_str(), -1, &ppStmt, 0);
 			UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
-			UDEBUG("Saving %d images", signatures.size());
+			UDEBUG("Saving %d images", (int)signatures.size());
 
 			for(std::list<Signature *>::const_iterator i=signatures.begin(); i!=signatures.end(); ++i)
 			{
+				if(((*i)->sensorData().imageCompressed().empty() && !(*i)->sensorData().imageRaw().empty()) ||
+				   ((*i)->sensorData().depthOrRightCompressed().empty() && !(*i)->sensorData().depthOrRightRaw().empty()) ||
+				   ((*i)->sensorData().laserScanCompressed().isEmpty() && !(*i)->sensorData().laserScanRaw().isEmpty()))
+				{
+					UWARN("Node %d carries raw sensor data but no compressed data. Only compressed "
+						  "buffers are saved, so that payload will be empty in the database. Compress "
+						  "it first (see compressImage2() / compressData2()).", (*i)->id());
+				}
 				if(!(*i)->sensorData().imageCompressed().empty() ||
 				   !(*i)->sensorData().depthOrRightCompressed().empty() ||
 				   !(*i)->sensorData().depthConfidenceCompressed().empty() ||
@@ -4679,7 +4742,7 @@ void DBDriverSqlite3::saveQuery(const std::list<Signature *> & signatures)
 			query = queryStepImage();
 			rc = sqlite3_prepare_v2(_ppDb, query.c_str(), -1, &ppStmt, 0);
 			UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
-			UDEBUG("Saving %d images", signatures.size());
+			UDEBUG("Saving %d images", (int)signatures.size());
 
 			for(std::list<Signature *>::const_iterator i=signatures.begin(); i!=signatures.end(); ++i)
 			{
@@ -4718,7 +4781,7 @@ void DBDriverSqlite3::saveQuery(const std::list<Signature *> & signatures)
 
 void DBDriverSqlite3::saveQuery(const std::list<VisualWord *> & words) const
 {
-	UDEBUG("visualWords size=%d", words.size());
+	UDEBUG("visualWords size=%d", (int)words.size());
 	if(_ppDb)
 	{
 		std::string type;
@@ -4744,17 +4807,9 @@ void DBDriverSqlite3::saveQuery(const std::list<VisualWord *> & words) const
 					UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
 					rc = sqlite3_bind_int(ppStmt, 2, w->getDescriptor().cols);
 					UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
-					UASSERT(w->getDescriptor().type() == CV_32F || w->getDescriptor().type() == CV_8U);
-					if(w->getDescriptor().type() == CV_32F)
-					{
-						// CV_32F
-						rc = sqlite3_bind_blob(ppStmt, 3, w->getDescriptor().data, w->getDescriptor().cols*sizeof(float), SQLITE_STATIC);
-					}
-					else
-					{
-						// CV_8U
-						rc = sqlite3_bind_blob(ppStmt, 3, w->getDescriptor().data, w->getDescriptor().cols*sizeof(char), SQLITE_STATIC);
-					}
+					// CV_8U, CV_32F or quantized CV_32F (CV_8U), kept until sqlite3_step() below (SQLITE_STATIC)
+					cv::Mat blob = descriptorToBlob(w->getDescriptor(), getDescriptorQuantization(), _version);
+					rc = sqlite3_bind_blob(ppStmt, 3, blob.data, blob.cols*blob.elemSize(), SQLITE_STATIC);
 					UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
 
 					//execute query
@@ -6974,27 +7029,21 @@ void DBDriverSqlite3::stepKeypoint(sqlite3_stmt * ppStmt,
 	}
 
 	//descriptor
+	cv::Mat blob;
 	if(uStrNumCmp(_version, "0.11.2") >= 0)
 	{
 		rc = sqlite3_bind_int(ppStmt, index++, descriptor.cols);
 		UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
-		UASSERT(descriptor.empty() || descriptor.type() == CV_32F || descriptor.type() == CV_8U);
-		if(descriptor.empty())
+		// kept until sqlite3_step() below (SQLITE_STATIC)
+		blob = descriptorToBlob(descriptor, getDescriptorQuantization(), _version);
+		if(blob.empty())
 		{
 			rc = sqlite3_bind_null(ppStmt, index++);
 		}
 		else
 		{
-			if(descriptor.type() == CV_32F)
-			{
-				// CV_32F
-				rc = sqlite3_bind_blob(ppStmt, index++, descriptor.data, descriptor.cols*sizeof(float), SQLITE_STATIC);
-			}
-			else
-			{
-				// CV_8U
-				rc = sqlite3_bind_blob(ppStmt, index++, descriptor.data, descriptor.cols*sizeof(char), SQLITE_STATIC);
-			}
+			// CV_8U, CV_32F or quantized CV_32F (CV_8U)
+			rc = sqlite3_bind_blob(ppStmt, index++, blob.data, blob.cols*blob.elemSize(), SQLITE_STATIC);
 		}
 		UASSERT_MSG(rc == SQLITE_OK, uFormat("DB error (%s): %s", _version.c_str(), sqlite3_errmsg(_ppDb)).c_str());
 	}

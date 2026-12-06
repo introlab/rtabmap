@@ -50,13 +50,108 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #ifdef RTABMAP_POINTMATCHER
 #include "icp/libpointmatcher.h"
+#include "icp/libpointmatcher_pool.h"
 #endif
 
 namespace rtabmap {
 
+namespace {
+
+// Strategy-1 projection used by both PointToPlane and PointToPoint branches
+// in computeTransformationImpl(): when the structural complexity is below
+// Icp/PointToPlaneMinComplexity (corridor-like environment), project the ICP
+// translation correction onto the constrained eigenvectors of the normals
+// (the first one always; the second only if its eigenvalue is itself above
+// the complexity threshold).  The unconstrained DoFs are then sourced from
+// the guess.  Returns the constrained transform.
+Transform constrainLowComplexityTransform(
+		const Transform & icpT,
+		const Transform & guess,
+		const cv::Mat & complexityVectors,
+		float secondEigenValue,
+		float pointToPlaneMinComplexity,
+		float complexity)
+{
+	const Transform guessInv = guess.inverse();
+	Transform t = guessInv * icpT.inverse() * guess;
+	Eigen::Vector3f v(t.x(), t.y(), t.z());
+	if(complexityVectors.cols == 2)
+	{
+		// 2D: project onto the first (and only constrained) eigenvector.
+		Eigen::Vector3f n(complexityVectors.at<float>(0,0), complexityVectors.at<float>(0,1), 0.0f);
+		Eigen::Vector3f vp = n * v.dot(n);
+		UWARN("Normals low complexity (%f): Limiting translation from (%f,%f) to (%f,%f)",
+				complexity, v[0], v[1], vp[0], vp[1]);
+		v = vp;
+	}
+	else if(complexityVectors.rows == 3)
+	{
+		// 3D: project onto first and second eigenvectors. Second is only
+		// kept when its eigenvalue is itself above the complexity threshold.
+		Eigen::Vector3f n1(complexityVectors.at<float>(0,0), complexityVectors.at<float>(0,1), complexityVectors.at<float>(0,2));
+		Eigen::Vector3f n2(complexityVectors.at<float>(1,0), complexityVectors.at<float>(1,1), complexityVectors.at<float>(1,2));
+		Eigen::Vector3f vp = n1 * v.dot(n1);
+		if(secondEigenValue >= pointToPlaneMinComplexity)
+		{
+			vp += n2 * v.dot(n2);
+		}
+		UWARN("Normals low complexity: Limiting translation from (%f,%f,%f) to (%f,%f,%f)",
+				v[0], v[1], v[2], vp[0], vp[1], vp[2]);
+		v = vp;
+	}
+	else
+	{
+		UWARN("not supposed to be here!");
+		v = Eigen::Vector3f(0,0,0);
+	}
+	float roll, pitch, yaw;
+	t.getEulerAngles(roll, pitch, yaw);
+	t = Transform(v[0], v[1], v[2], roll, pitch, yaw);
+	return guess * t.inverse() * guessInv;
+}
+
+}  // namespace
+
+bool RegistrationIcp::available(IcpStrategy strategy)
+{
+	switch(strategy)
+	{
+	case kIcpPCL:           return true;
+	case kIcpPointMatcher:
+#ifdef RTABMAP_POINTMATCHER
+		return true;
+#else
+		return false;
+#endif
+	case kIcpCCCoreLib:
+#ifdef RTABMAP_CCCORELIB
+		return true;
+#else
+		return false;
+#endif
+	default:             return false;
+	}
+}
+
+const char * RegistrationIcp::strategyName(IcpStrategy strategy)
+{
+	switch(strategy)
+	{
+	case kIcpPCL:          return "PCL";
+	case kIcpPointMatcher: return "libpointmatcher";
+	case kIcpCCCoreLib:    return "CCCoreLib";
+	default:               return "Unknown";
+	}
+}
+
 RegistrationIcp::RegistrationIcp(const ParametersMap & parameters, Registration * child) :
+	RegistrationIcp(static_cast<IcpStrategy>(Parameters::defaultIcpStrategy()), parameters, child)
+{
+}
+
+RegistrationIcp::RegistrationIcp(IcpStrategy strategy, const ParametersMap & parameters, Registration * child) :
 	Registration(parameters, child),
-	_strategy(Parameters::defaultIcpStrategy()),
+	_strategy(strategy),
 	_maxTranslation(Parameters::defaultIcpMaxTranslation()),
 	_maxRotation(Parameters::defaultIcpMaxRotation()),
 	_voxelSize(Parameters::defaultIcpVoxelSize()),
@@ -75,6 +170,7 @@ RegistrationIcp::RegistrationIcp(const ParametersMap & parameters, Registration 
 	_pointToPlaneRadius(Parameters::defaultIcpPointToPlaneRadius()),
 	_pointToPlaneGroundNormalsUp(Parameters::defaultIcpPointToPlaneGroundNormalsUp()),
 	_pointToPlaneMinComplexity(Parameters::defaultIcpPointToPlaneMinComplexity()),
+	_pointToPlaneComplexityCentered(Parameters::defaultIcpPointToPlaneComplexityCentered()),
 	_pointToPlaneLowComplexityStrategy(Parameters::defaultIcpPointToPlaneLowComplexityStrategy()),
 	_libpointmatcherConfig(Parameters::defaultIcpPMConfig()),
 	_libpointmatcherKnn(Parameters::defaultIcpPMMatcherKnn()),
@@ -85,8 +181,7 @@ RegistrationIcp::RegistrationIcp(const ParametersMap & parameters, Registration 
 	_ccFilterOutFarthestPoints (Parameters::defaultIcpCCFilterOutFarthestPoints()),
 	_ccMaxFinalRMS (Parameters::defaultIcpCCMaxFinalRMS()),
 	_debugExportFormat(Parameters::defaultIcpDebugExportFormat()),
-	_libpointmatcherICP(0),
-	_libpointmatcherICPFilters(0)
+	_libpointmatcherICPPool(0)
 {
 	this->parseParameters(parameters);
 }
@@ -94,8 +189,7 @@ RegistrationIcp::RegistrationIcp(const ParametersMap & parameters, Registration 
 RegistrationIcp::~RegistrationIcp()
 {
 #ifdef RTABMAP_POINTMATCHER
-	delete (PM::ICP*)_libpointmatcherICP;
-	delete (PM::ICP*)_libpointmatcherICPFilters;
+	delete (LibpointmatcherICPPool*)_libpointmatcherICPPool;
 #endif
 }
 
@@ -103,7 +197,11 @@ void RegistrationIcp::parseParameters(const ParametersMap & parameters)
 {
 	Registration::parseParameters(parameters);
 
-	Parameters::parse(parameters, Parameters::kIcpStrategy(), _strategy);
+	{
+		int strategyAsInt = static_cast<int>(_strategy);
+		Parameters::parse(parameters, Parameters::kIcpStrategy(), strategyAsInt);
+		_strategy = static_cast<IcpStrategy>(strategyAsInt);
+	}
 	Parameters::parse(parameters, Parameters::kIcpMaxTranslation(), _maxTranslation);
 	Parameters::parse(parameters, Parameters::kIcpMaxRotation(), _maxRotation);
 	Parameters::parse(parameters, Parameters::kIcpVoxelSize(), _voxelSize);
@@ -123,6 +221,7 @@ void RegistrationIcp::parseParameters(const ParametersMap & parameters)
 	Parameters::parse(parameters, Parameters::kIcpPointToPlaneRadius(), _pointToPlaneRadius);
 	Parameters::parse(parameters, Parameters::kIcpPointToPlaneGroundNormalsUp(), _pointToPlaneGroundNormalsUp);
 	Parameters::parse(parameters, Parameters::kIcpPointToPlaneMinComplexity(), _pointToPlaneMinComplexity);
+	Parameters::parse(parameters, Parameters::kIcpPointToPlaneComplexityCentered(), _pointToPlaneComplexityCentered);
 	Parameters::parse(parameters, Parameters::kIcpPointToPlaneLowComplexityStrategy(), _pointToPlaneLowComplexityStrategy);
 	UASSERT(_pointToPlaneGroundNormalsUp >= 0.0f && _pointToPlaneGroundNormalsUp <= 1.0f);
 	UASSERT(_pointToPlaneMinComplexity >= 0.0f && _pointToPlaneMinComplexity <= 1.0f);
@@ -140,151 +239,20 @@ void RegistrationIcp::parseParameters(const ParametersMap & parameters)
 	ParametersMap::const_iterator iter;
 	if((iter=parameters.find(Parameters::kRtabmapWorkingDirectory())) != parameters.end())
 	{
-		_workingDir = uReplaceChar(iter->second, '~', UDirectory::homeDir());
+		_workingDir = UDirectory::expandHomeDir(iter->second);
 	}
 
 	bool pointToPlane = _pointToPlane;
 
-#ifndef RTABMAP_POINTMATCHER
-	if(_strategy==1)
-	{
-		UWARN("Parameter %s is set to 1 but RTAB-Map has not been built with libpointmatcher support. Setting to 0.", Parameters::kIcpStrategy().c_str());
-		_strategy = 0;
-	}
-#else
-	delete (PM::ICP*)_libpointmatcherICP;
-	delete (PM::ICP*)_libpointmatcherICPFilters;
-	_libpointmatcherICP = 0;
-	_libpointmatcherICPFilters = 0;
-	if(_strategy==1)
-	{
-		_libpointmatcherConfig = uReplaceChar(_libpointmatcherConfig, '~', UDirectory::homeDir());
-		UDEBUG("libpointmatcher enabled! config=\"%s\"", _libpointmatcherConfig.c_str());
-		_libpointmatcherICP = new PM::ICP();
-		PM::ICP * icp = (PM::ICP*)_libpointmatcherICP;
-
-		bool useDefaults = true;
-		if(!_libpointmatcherConfig.empty())
-		{
-			// load YAML config
-			std::ifstream ifs(_libpointmatcherConfig.c_str());
-			if (ifs.good())
-			{
-				try {
-					icp->loadFromYaml(ifs);
-					useDefaults = false;
-
-					_libpointmatcherICPFilters = new PM::ICP();
-					PM::ICP * icpFilters = (PM::ICP*)_libpointmatcherICPFilters;
-					icpFilters->readingDataPointsFilters = icp->readingDataPointsFilters;
-					icpFilters->referenceDataPointsFilters = icp->referenceDataPointsFilters;
-
-					icp->readingDataPointsFilters.clear();
-					icp->readingDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
-
-					icp->referenceDataPointsFilters.clear();
-					icp->referenceDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
-				}
-				catch (const std::exception & e)
-				{
-					UFATAL("Error reading libpointmatcher config file \"%s\": %s", _libpointmatcherConfig.c_str(), e.what());
-				}
-			}
-			else
-			{
-				UERROR("Cannot open libpointmatcher config file \"%s\", using default values instead.", _libpointmatcherConfig.c_str());
-			}
-		}
-		if(useDefaults)
-		{
-			// Create the default ICP algorithm
-			// See the implementation of setDefault() to create a custom ICP algorithm
-			icp->setDefault();
-
-			icp->readingDataPointsFilters.clear();
-			icp->readingDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
-
-			icp->referenceDataPointsFilters.clear();
-			icp->referenceDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
-
-			PM::Parameters params;
-			params["maxDist"] = uNumber2Str(_maxCorrespondenceDistance);
-			params["knn"] = uNumber2Str(_libpointmatcherKnn);
-			params["epsilon"] = uNumber2Str(_libpointmatcherEpsilon);
-
-			if(_libpointmatcherIntensity)
-			{
-				icp->matcher.reset(new KDTreeMatcherIntensity<float>(params));
-			}
-			else
-			{
-#if POINTMATCHER_VERSION_INT >= 10300
-				icp->matcher = PM::get().MatcherRegistrar.create("KDTreeMatcher", params);
-#else
-				icp->matcher.reset(PM::get().MatcherRegistrar.create("KDTreeMatcher", params));
-#endif
-			}
-			params.clear();
-
-			params["ratio"] = uNumber2Str(_outlierRatio);
-			icp->outlierFilters.clear();
-			icp->outlierFilters.push_back(PM::get().OutlierFilterRegistrar.create("TrimmedDistOutlierFilter", params));
-			params.clear();
-			if(_pointToPlane)
-			{
-				params["maxAngle"] = uNumber2Str(_maxRotation<=0.0f?M_PI:_maxRotation);
-				icp->outlierFilters.push_back(PM::get().OutlierFilterRegistrar.create("SurfaceNormalOutlierFilter", params));
-				params.clear();
-
-				params["force2D"] = force3DoF()?"1":"0";
-
-				if(!force3DoF()&&_force4DoF)
-				{
-					params["force4DOF"] = "1";
-				}
-#if POINTMATCHER_VERSION_INT >= 10300
-				icp->errorMinimizer = PM::get().ErrorMinimizerRegistrar.create("PointToPlaneErrorMinimizer", params);
-#else
-				icp->errorMinimizer.reset(PM::get().ErrorMinimizerRegistrar.create("PointToPlaneErrorMinimizer", params));
-#endif
-				params.clear();
-			}
-			else
-			{
-#if POINTMATCHER_VERSION_INT >= 10300
-				icp->errorMinimizer = PM::get().ErrorMinimizerRegistrar.create("PointToPointErrorMinimizer");
-#else
-				icp->errorMinimizer.reset(PM::get().ErrorMinimizerRegistrar.create("PointToPointErrorMinimizer"));
-#endif
-			}
-
-			icp->transformationCheckers.clear();
-			params["maxIterationCount"] = uNumber2Str(_maxIterations);
-			icp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("CounterTransformationChecker", params));
-			params.clear();
-
-			params["minDiffRotErr"] =   uNumber2Str(_epsilon*_epsilon*100.0f);
-			params["minDiffTransErr"] = uNumber2Str(_epsilon*_epsilon);
-			params["smoothLength"] =    uNumber2Str(4);
-			icp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("DifferentialTransformationChecker", params));
-			params.clear();
-
-			params["maxRotationNorm"] = uNumber2Str(_maxRotation<=0.0f?M_PI:_maxRotation);
-			params["maxTranslationNorm"] =    uNumber2Str(_maxTranslation<=0.0f?std::numeric_limits<float>::max():_maxTranslation);
-			icp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("BoundTransformationChecker", params));
-			params.clear();
-		}
-		pointToPlane = icp->errorMinimizer->className.compare("PointToPlaneErrorMinimizer")==0;
-	}
-#endif
-
+	// Resolve the CCCoreLib fallback first, so that the libpointmatcher ICP below
+	// is created if the strategy falls back to libpointmatcher (issue #1800)
 #ifndef RTABMAP_CCCORELIB
-	if(_strategy==2)
+	if(_strategy==kIcpCCCoreLib)
 	{
 #ifdef RTABMAP_POINTMATCHER
-		_strategy = 1;
+		_strategy = kIcpPointMatcher;
 #else
-		_strategy = 0;
+		_strategy = kIcpPCL;
 #endif
 		UWARN("Parameter %s is set to 2 but RTAB-Map has not been built with CCCoreLib support. Setting to %d.", Parameters::kIcpStrategy().c_str(), _strategy);
 	}
@@ -296,19 +264,168 @@ void RegistrationIcp::parseParameters(const ParametersMap & parameters)
 	}
 #endif
 
+#ifndef RTABMAP_POINTMATCHER
+	if(_strategy==kIcpPointMatcher)
+	{
+		UWARN("Parameter %s is set to 1 but RTAB-Map has not been built with libpointmatcher support. Setting to 0.", Parameters::kIcpStrategy().c_str());
+		_strategy = kIcpPCL;
+	}
+#else
+	delete (LibpointmatcherICPPool*)_libpointmatcherICPPool;
+	_libpointmatcherICPPool = 0;
+	if(_strategy==1)
+	{
+		_libpointmatcherConfig = UDirectory::expandHomeDir(_libpointmatcherConfig);
+		UDEBUG("libpointmatcher enabled! config=\"%s\"", _libpointmatcherConfig.c_str());
+		// Create the first instance now to report config errors early. More
+		// are created if computeTransformation() is called from multiple
+		// threads at the same time.
+		void * icp = 0;
+		void * icpFilters = 0;
+		createLibpointmatcherICP(icp, icpFilters);
+		LibpointmatcherICPPool * pool = new LibpointmatcherICPPool(
+				[this](void *& newIcp, void *& newIcpFilters) {this->createLibpointmatcherICP(newIcp, newIcpFilters);});
+		pool->add(icp, icpFilters); // owned by the pool
+		_libpointmatcherICPPool = pool;
+		pointToPlane = ((PM::ICP*)icp)->errorMinimizer->className.compare("PointToPlaneErrorMinimizer")==0;
+	}
+#endif
+
 	if(_force4DoF && _strategy == 0)
 	{
 		UWARN("%s cannot be used with %s == 0.", Parameters::kIcpForce4DoF().c_str(), Parameters::kIcpStrategy().c_str());
 		_force4DoF = false;
 	}
 
-	UASSERT_MSG(_voxelSize >= 0, uFormat("value=%d", _voxelSize).c_str());
+	UASSERT_MSG(_voxelSize >= 0, uFormat("value=%d", (int)_voxelSize).c_str());
 	UASSERT_MSG(_downsamplingStep >= 0, uFormat("value=%d", _downsamplingStep).c_str());
 	UASSERT_MSG(_maxCorrespondenceDistance > 0.0f, uFormat("value=%f", _maxCorrespondenceDistance).c_str());
 	UASSERT_MSG(_maxIterations > 0, uFormat("value=%d", _maxIterations).c_str());
 	UASSERT(_epsilon >= 0.0f);
 	UASSERT_MSG(_correspondenceRatio >=0.0f && _correspondenceRatio <=1.0f, uFormat("value=%f", _correspondenceRatio).c_str());
 	UASSERT_MSG(!_pointToPlane || (_pointToPlane && (_pointToPlaneK > 0 || _pointToPlaneRadius > 0.0f || pointToPlane)), uFormat("_pointToPlaneK=%d _pointToPlaneRadius=%f", _pointToPlaneK, _pointToPlaneRadius).c_str());
+}
+
+void RegistrationIcp::createLibpointmatcherICP(void *& icp, void *& icpFilters) const
+{
+	icp = 0;
+	icpFilters = 0;
+#ifdef RTABMAP_POINTMATCHER
+	PM::ICP * pmIcp = new PM::ICP();
+	icp = pmIcp;
+
+	bool useDefaults = true;
+	if(!_libpointmatcherConfig.empty())
+	{
+		// load YAML config
+		std::ifstream ifs(_libpointmatcherConfig.c_str());
+		if (ifs.good())
+		{
+			try {
+				pmIcp->loadFromYaml(ifs);
+				useDefaults = false;
+
+				PM::ICP * pmIcpFilters = new PM::ICP();
+				icpFilters = pmIcpFilters;
+				pmIcpFilters->readingDataPointsFilters = pmIcp->readingDataPointsFilters;
+				pmIcpFilters->referenceDataPointsFilters = pmIcp->referenceDataPointsFilters;
+
+				pmIcp->readingDataPointsFilters.clear();
+				pmIcp->readingDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
+
+				pmIcp->referenceDataPointsFilters.clear();
+				pmIcp->referenceDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
+			}
+			catch (const std::exception & e)
+			{
+				UFATAL("Error reading libpointmatcher config file \"%s\": %s", _libpointmatcherConfig.c_str(), e.what());
+			}
+		}
+		else
+		{
+			UERROR("Cannot open libpointmatcher config file \"%s\", using default values instead.", _libpointmatcherConfig.c_str());
+		}
+	}
+	if(useDefaults)
+	{
+		// Create the default ICP algorithm
+		// See the implementation of setDefault() to create a custom ICP algorithm
+		pmIcp->setDefault();
+
+		pmIcp->readingDataPointsFilters.clear();
+		pmIcp->readingDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
+
+		pmIcp->referenceDataPointsFilters.clear();
+		pmIcp->referenceDataPointsFilters.push_back(PM::get().DataPointsFilterRegistrar.create("IdentityDataPointsFilter"));
+
+		PM::Parameters params;
+		params["maxDist"] = uNumber2Str(_maxCorrespondenceDistance);
+		params["knn"] = uNumber2Str(_libpointmatcherKnn);
+		params["epsilon"] = uNumber2Str(_libpointmatcherEpsilon);
+
+		if(_libpointmatcherIntensity)
+		{
+			pmIcp->matcher.reset(new KDTreeMatcherIntensity<float>(params));
+		}
+		else
+		{
+#if POINTMATCHER_VERSION_INT >= 10300
+			pmIcp->matcher = PM::get().MatcherRegistrar.create("KDTreeMatcher", params);
+#else
+			pmIcp->matcher.reset(PM::get().MatcherRegistrar.create("KDTreeMatcher", params));
+#endif
+		}
+		params.clear();
+
+		params["ratio"] = uNumber2Str(_outlierRatio);
+		pmIcp->outlierFilters.clear();
+		pmIcp->outlierFilters.push_back(PM::get().OutlierFilterRegistrar.create("TrimmedDistOutlierFilter", params));
+		params.clear();
+		if(_pointToPlane)
+		{
+			params["maxAngle"] = uNumber2Str(_maxRotation<=0.0f?M_PI:_maxRotation);
+			pmIcp->outlierFilters.push_back(PM::get().OutlierFilterRegistrar.create("SurfaceNormalOutlierFilter", params));
+			params.clear();
+
+			params["force2D"] = force3DoF()?"1":"0";
+
+			if(!force3DoF()&&_force4DoF)
+			{
+				params["force4DOF"] = "1";
+			}
+#if POINTMATCHER_VERSION_INT >= 10300
+			pmIcp->errorMinimizer = PM::get().ErrorMinimizerRegistrar.create("PointToPlaneErrorMinimizer", params);
+#else
+			pmIcp->errorMinimizer.reset(PM::get().ErrorMinimizerRegistrar.create("PointToPlaneErrorMinimizer", params));
+#endif
+			params.clear();
+		}
+		else
+		{
+#if POINTMATCHER_VERSION_INT >= 10300
+			pmIcp->errorMinimizer = PM::get().ErrorMinimizerRegistrar.create("PointToPointErrorMinimizer");
+#else
+			pmIcp->errorMinimizer.reset(PM::get().ErrorMinimizerRegistrar.create("PointToPointErrorMinimizer"));
+#endif
+		}
+
+		pmIcp->transformationCheckers.clear();
+		params["maxIterationCount"] = uNumber2Str(_maxIterations);
+		pmIcp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("CounterTransformationChecker", params));
+		params.clear();
+
+		params["minDiffRotErr"] =   uNumber2Str(_epsilon*_epsilon*100.0f);
+		params["minDiffTransErr"] = uNumber2Str(_epsilon*_epsilon);
+		params["smoothLength"] =    uNumber2Str(4);
+		pmIcp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("DifferentialTransformationChecker", params));
+		params.clear();
+
+		params["maxRotationNorm"] = uNumber2Str(_maxRotation<=0.0f?M_PI:_maxRotation);
+		params["maxTranslationNorm"] =    uNumber2Str(_maxTranslation<=0.0f?std::numeric_limits<float>::max():_maxTranslation);
+		pmIcp->transformationCheckers.push_back(PM::get().TransformationCheckerRegistrar.create("BoundTransformationChecker", params));
+		params.clear();
+	}
+#endif
 }
 
 Transform RegistrationIcp::computeTransformationImpl(
@@ -319,10 +436,12 @@ Transform RegistrationIcp::computeTransformationImpl(
 {
 	bool pointToPlane = _pointToPlane;
 #ifdef RTABMAP_POINTMATCHER
+	// libpointmatcher's ICP is not thread-safe: use one instance per call
+	LibpointmatcherICPLease libpointmatcherICP(_strategy==1?(LibpointmatcherICPPool*)_libpointmatcherICPPool:0);
 	if(_strategy==1)
 	{
-		PM::ICP * icp = (PM::ICP*)_libpointmatcherICP;
-		pointToPlane = icp->errorMinimizer->className.compare("PointToPlaneErrorMinimizer")==0;
+		UASSERT(libpointmatcherICP.icp() != 0);
+		pointToPlane = libpointmatcherICP.icp()->errorMinimizer->className.compare("PointToPlaneErrorMinimizer")==0;
 	}
 #endif
 
@@ -342,7 +461,7 @@ Transform RegistrationIcp::computeTransformationImpl(
 	UDEBUG("Enabled filters: from=%s to=%s", _filtersEnabled&1?"true":"false", _filtersEnabled&2?"true":"false");
 	UDEBUG("Min Complexity=%f", _pointToPlaneMinComplexity);
 	UDEBUG("libpointmatcher (knn=%d, outlier ratio=%f)", _libpointmatcherKnn, _outlierRatio);
-	UDEBUG("Strategy=%d", _strategy);
+	UDEBUG("IcpStrategy=%d", _strategy);
 
 	UTimer timer;
 	std::string msg;
@@ -375,9 +494,9 @@ Transform RegistrationIcp::computeTransformationImpl(
 				pointToPlane?_pointToPlaneRadius:0.0f,
 				pointToPlane?_pointToPlaneGroundNormalsUp:0.0f);
 #ifdef RTABMAP_POINTMATCHER
-		if(_strategy==1 && _libpointmatcherICPFilters)
+		if(_strategy==1 && libpointmatcherICP.icpFilters())
 		{
-			PM::ICP & filters = *((PM::ICP*)_libpointmatcherICPFilters);
+			PM::ICP & filters = *libpointmatcherICP.icpFilters();
 			UDEBUG("icp.referenceDataPointsFilters.size()=%d", (int)filters.referenceDataPointsFilters.size());
 			if(filters.referenceDataPointsFilters.size()>1 ||
 			   (filters.referenceDataPointsFilters.size() == 1 && filters.referenceDataPointsFilters[0]->className.compare("IdentityDataPointsFilter")!=0))
@@ -416,9 +535,9 @@ Transform RegistrationIcp::computeTransformationImpl(
 				pointToPlane?_pointToPlaneRadius:0.0f,
 				pointToPlane?_pointToPlaneGroundNormalsUp:0.0f);
 #ifdef RTABMAP_POINTMATCHER
-		if(_strategy == 1 && _libpointmatcherICPFilters)
+		if(_strategy == 1 && libpointmatcherICP.icpFilters())
 		{
-			PM::ICP & filters = *((PM::ICP*)_libpointmatcherICPFilters);
+			PM::ICP & filters = *libpointmatcherICP.icpFilters();
 			UDEBUG("icp.readingDataPointsFilters.size()=%d", (int)filters.readingDataPointsFilters.size());
 			if(filters.readingDataPointsFilters.size()>1 ||
 			   (filters.readingDataPointsFilters.size() == 1 && filters.readingDataPointsFilters[0]->className.compare("IdentityDataPointsFilter")!=0))
@@ -471,8 +590,8 @@ Transform RegistrationIcp::computeTransformationImpl(
 				std::string fromPrefix = "rtabmap_icp_scan";
 				if(ULogger::level() == ULogger::kDebug)
 				{
-					fromPrefix+=uReplaceChar(uFormat("_%.3f_from_%d", fromSignature.id(), now), '.', '_');
-					toPrefix+=uReplaceChar(uFormat("_%.3f_to_%d", toSignature.id(), now), '.', '_');
+					fromPrefix+=uReplaceChar(uFormat("_%.3f_from_%d", now, fromSignature.id()), '.', '_');
+					toPrefix+=uReplaceChar(uFormat("_%.3f_to_%d", now, toSignature.id()), '.', '_');
 				}
 				else
 				{
@@ -525,15 +644,28 @@ Transform RegistrationIcp::computeTransformationImpl(
 			{
 				cv::Mat complexityVectorsFrom, complexityVectorsTo;
 				cv::Mat complexityValuesFrom, complexityValuesTo;
-				double fromComplexity = util3d::computeNormalsComplexity(fromScan, Transform::getIdentity(), &complexityVectorsFrom, &complexityValuesFrom);
-				double toComplexity = util3d::computeNormalsComplexity(toScan, guess, &complexityVectorsTo, &complexityValuesTo);
+				double fromComplexity = util3d::computeNormalsComplexity(fromScan, Transform::getIdentity(), &complexityVectorsFrom, &complexityValuesFrom, _pointToPlaneComplexityCentered);
+				double toComplexity = util3d::computeNormalsComplexity(toScan, guess, &complexityVectorsTo, &complexityValuesTo, _pointToPlaneComplexityCentered);
 				float complexity = fromComplexity<toComplexity?fromComplexity:toComplexity;
 				info.icpStructuralComplexity = complexity;
 				UDEBUG("structural complexity: from=%f to=%f", fromComplexity, toComplexity);
 				if(complexity < _pointToPlaneMinComplexity)
 				{
 					tooLowComplexityForPlaneToPlane = true;
-					pointToPlane = false;
+					// Strategy 3 keeps PointToPlane on and projects: gives
+					// cleaner residuals on the constrained perpendicular
+					// axes than PointToPoint does (point-to-plane cancels
+					// the random in-plane jitter via the normal dot
+					// product), and the in-plane DoFs are then pinned to
+					// the guess by the projection block in the
+					// PointToPlane branch. Strategy 1 (default, legacy)
+					// recomputes with PointToPoint then projects; Strategy
+					// 0 (reject) and 2 (accept PointToPoint as-is) keep
+					// the old behavior.
+					if(_pointToPlaneLowComplexityStrategy != 3)
+					{
+						pointToPlane = false;
+					}
 					if(complexity > 0.0f)
 					{
 						complexityVectors = fromComplexity<toComplexity?complexityVectorsFrom:complexityVectorsTo;
@@ -571,7 +703,7 @@ Transform RegistrationIcp::computeTransformationImpl(
 						msg = uFormat("Rejecting transform because too low complexity %f (%s=0)",
 								info.icpStructuralComplexity,
 								Parameters::kIcpPointToPlaneLowComplexityStrategy().c_str());
-						UWARN(msg.c_str());
+						UWARN("%s", msg.c_str());
 						info.rejectedMsg = msg;
 						return Transform();
 					}
@@ -612,10 +744,17 @@ Transform RegistrationIcp::computeTransformationImpl(
 					PM::TransformationParameters T;
 					try
 					{
-						UASSERT(_libpointmatcherICP != 0);
-						PM::ICP & icp = *((PM::ICP*)_libpointmatcherICP);
+						UASSERT(libpointmatcherICP.icp() != 0);
+						PM::ICP & icp = *libpointmatcherICP.icp();
 						UDEBUG("libpointmatcher icp... (if there is a seg fault here, make sure all third party libraries are built with same Eigen version.)");
 						T = icp(data, ref);
+						// CounterTransformationChecker (added first by parseParameters()) tracks
+						// the actual iteration count in its first condition variable.
+						if(!icp.transformationCheckers.empty())
+						{
+							const auto & vars = icp.transformationCheckers[0]->getConditionVariables();
+							if(vars.size() > 0) info.icpIterations = static_cast<int>(vars(0));
+						}
 						icpT = Transform::fromEigen3d(Eigen::Affine3d(Eigen::Matrix4d(eigenMatrixToDim<double>(T.template cast<double>(), 4))));
 						UDEBUG("libpointmatcher icp...done! T=%s", icpT.prettyPrint().c_str());
 
@@ -644,11 +783,24 @@ Transform RegistrationIcp::computeTransformationImpl(
 						   hasConverged,
 						   *fromCloudNormalsRegistered,
 						   _epsilon,
-						   this->force3DoF());
+						   this->force3DoF(),
+						   _outlierRatio,
+						   &info.icpIterations);
 				}
 
 				if(!icpT.isNull() && hasConverged)
 				{
+					// Strategy 3 with low complexity: project the
+					// PointToPlane correction onto the constrained
+					// eigenvectors (in-plane DoFs come from the guess).
+					if(tooLowComplexityForPlaneToPlane && _pointToPlaneLowComplexityStrategy == 3)
+					{
+						icpT = constrainLowComplexityTransform(icpT, guess,
+								complexityVectors, secondEigenValue,
+								_pointToPlaneMinComplexity, info.icpStructuralComplexity);
+						fromCloudNormalsRegistered = util3d::transformPointCloud(fromCloudNormals, icpT);
+					}
+
 					util3d::computeVarianceAndCorrespondences(
 							fromCloudNormalsRegistered,
 							toCloudNormals,
@@ -681,8 +833,8 @@ Transform RegistrationIcp::computeTransformationImpl(
 					PM::TransformationParameters T;
 					try
 					{
-						UASSERT(_libpointmatcherICP != 0);
-						PM::ICP & icp = *((PM::ICP*)_libpointmatcherICP);
+						UASSERT(libpointmatcherICP.icp() != 0);
+						PM::ICP & icp = *libpointmatcherICP.icp();
 						UDEBUG("libpointmatcher icp... (if there is a seg fault here, make sure all third party libraries are built with same Eigen version.)");
 						if(tooLowComplexityForPlaneToPlane)
 						{
@@ -725,10 +877,20 @@ Transform RegistrationIcp::computeTransformationImpl(
 							}
 
 							T = icpTmp(data, ref);
+							if(!icpTmp.transformationCheckers.empty())
+							{
+								const auto & vars = icpTmp.transformationCheckers[0]->getConditionVariables();
+								if(vars.size() > 0) info.icpIterations = static_cast<int>(vars(0));
+							}
 						}
 						else
 						{
 							T = icp(data, ref);
+							if(!icp.transformationCheckers.empty())
+							{
+								const auto & vars = icp.transformationCheckers[0]->getConditionVariables();
+								if(vars.size() > 0) info.icpIterations = static_cast<int>(vars(0));
+							}
 						}
 						UDEBUG("libpointmatcher icp...done!");
 						icpT = Transform::fromEigen3d(Eigen::Affine3d(Eigen::Matrix4d(eigenMatrixToDim<double>(T.template cast<double>(), 4))));
@@ -778,68 +940,32 @@ Transform RegistrationIcp::computeTransformationImpl(
 							   hasConverged,
 							   *fromCloudRegistered,
 							   _epsilon,
-							   this->force3DoF()); // icp2D
+							   this->force3DoF(), // icp2D
+							   _outlierRatio,
+							   &info.icpIterations);
 					}
 				}
 
 				if(!icpT.isNull() && hasConverged)
 				{
-					if(tooLowComplexityForPlaneToPlane)
+					// PointToPoint branch is reached for strategies 1
+					// (default, legacy: recompute then project) and 2
+					// (accept as-is). Strategy 0 returned early; strategy
+					// 3 stays on the PointToPlane branch.
+					if(tooLowComplexityForPlaneToPlane && _pointToPlaneLowComplexityStrategy == 1)
 					{
-						if(_pointToPlaneLowComplexityStrategy == 1)
-						{
-							Transform guessInv = guess.inverse();
-							Transform t = guessInv * icpT.inverse() * guess;
-							Eigen::Vector3f v(t.x(), t.y(), t.z());
-							if(complexityVectors.cols == 2)
-							{
-								// limit translation in direction of the first eigen vector
-								Eigen::Vector3f n(complexityVectors.at<float>(0,0), complexityVectors.at<float>(0,1), 0.0f);
-								float a = v.dot(n);
-								Eigen::Vector3f vp = n*a;
-								UWARN("Normals low complexity (%f): Limiting translation from (%f,%f) to (%f,%f)",
-										info.icpStructuralComplexity,
-										v[0], v[1], vp[0], vp[1]);
-								v= vp;
-							}
-							else if(complexityVectors.rows == 3)
-							{
-								// limit translation in direction of the first and second eigen vectors
-								Eigen::Vector3f n1(complexityVectors.at<float>(0,0), complexityVectors.at<float>(0,1), complexityVectors.at<float>(0,2));
-								Eigen::Vector3f n2(complexityVectors.at<float>(1,0), complexityVectors.at<float>(1,1), complexityVectors.at<float>(1,2));
-								float a = v.dot(n1);
-								float b = v.dot(n2);
-								Eigen::Vector3f vp = n1*a;
-								if(secondEigenValue >= _pointToPlaneMinComplexity)
-								{
-									vp += n2*b;
-								}
-								UWARN("Normals low complexity: Limiting translation from (%f,%f,%f) to (%f,%f,%f)",
-										v[0], v[1], v[2], vp[0], vp[1], vp[2]);
-								v = vp;
-							}
-							else
-							{
-								UWARN("not supposed to be here!");
-								v = Eigen::Vector3f(0,0,0);
-							}
-							float roll, pitch, yaw;
-							t.getEulerAngles(roll, pitch, yaw);
-							t = Transform(v[0], v[1], v[2], roll, pitch, yaw);
-							icpT = guess * t.inverse() * guessInv;
-
-							fromCloudRegistered = util3d::transformPointCloud(fromCloud, icpT);
-						}
-						else
-						{
-							UWARN("Even if complexity is low (%f), PointToPoint transformation is accepted \"as is\" (%s=2)",
-									info.icpStructuralComplexity,
-									Parameters::kIcpPointToPlaneLowComplexityStrategy().c_str());
-							if(fromCloudRegistered->empty())
-								fromCloudRegistered = util3d::transformPointCloud(fromCloud, icpT);
-						}
+						icpT = constrainLowComplexityTransform(icpT, guess,
+								complexityVectors, secondEigenValue,
+								_pointToPlaneMinComplexity, info.icpStructuralComplexity);
+						fromCloudRegistered = util3d::transformPointCloud(fromCloud, icpT);
 					}
-					else if(fromCloudRegistered->empty())
+					else if(tooLowComplexityForPlaneToPlane)
+					{
+						UWARN("Even if complexity is low (%f), PointToPoint transformation is accepted \"as is\" (%s=2)",
+								info.icpStructuralComplexity,
+								Parameters::kIcpPointToPlaneLowComplexityStrategy().c_str());
+					}
+					if(fromCloudRegistered->empty())
 						fromCloudRegistered = util3d::transformPointCloud(fromCloud, icpT);
 
 					util3d::computeVarianceAndCorrespondences(
@@ -871,7 +997,7 @@ Transform RegistrationIcp::computeTransformationImpl(
 							info.icpRotation,
 							_maxTranslation,
 							_maxRotation);
-					UINFO(msg.c_str());
+					UINFO("%s", msg.c_str());
 				}
 				else
 				{
@@ -931,7 +1057,7 @@ Transform RegistrationIcp::computeTransformationImpl(
 					{
 						msg = uFormat("Cannot compute transform (cor=%d corrRatio=%f/%f maxLaserScans=%d)",
 								correspondences, correspondencesRatio, _correspondenceRatio, maxLaserScans);
-						UINFO(msg.c_str());
+						UINFO("%s", msg.c_str());
 					}
 					else
 					{
@@ -966,19 +1092,19 @@ Transform RegistrationIcp::computeTransformationImpl(
 					msg = uFormat("Cannot compute transform (converged=%s var=%f)",
 							hasConverged?"true":"false", variance);
 				}
-				UINFO(msg.c_str());
+				UINFO("%s", msg.c_str());
 			}
 		}
 		else
 		{
 			msg = "Laser scans empty ?!?";
-			UWARN(msg.c_str());
+			UWARN("%s", msg.c_str());
 		}
 	}
 	else if(!dataFrom.laserScanRaw().empty() && !dataTo.laserScanRaw().empty())
 	{
 		msg = "RegistrationIcp cannot do registration with a null guess.";
-		UERROR(msg.c_str());
+		UERROR("%s", msg.c_str());
 	}
 
 

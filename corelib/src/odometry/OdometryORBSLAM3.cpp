@@ -34,10 +34,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "rtabmap/utilite/UDirectory.h"
 #include "rtabmap/utilite/UFile.h"
 #include <pcl/common/transforms.h>
-#include <opencv2/imgproc/types_c.h>
 #include <rtabmap/core/odometry/OdometryORBSLAM3.h>
 
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 3
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 3
 #include <thread>
 #include <Converter.h>
 
@@ -49,7 +48,7 @@ namespace rtabmap {
 
 OdometryORBSLAM3::OdometryORBSLAM3(const ParametersMap & parameters) :
 	Odometry(parameters)
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 3
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 3
     ,
 	orbslam_(0),
 	firstFrame_(true),
@@ -60,14 +59,14 @@ OdometryORBSLAM3::OdometryORBSLAM3(const ParametersMap & parameters) :
 	lastImageStamp_(0.0)
 #endif
 {
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 3
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 3
 	Parameters::parse(parameters, Parameters::kOdomORBSLAMInertial(), useIMU_);
 #endif
 }
 
 OdometryORBSLAM3::~OdometryORBSLAM3()
 {
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 3
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 3
 	if(orbslam_)
 	{
 		orbslam_->Shutdown();
@@ -79,7 +78,7 @@ OdometryORBSLAM3::~OdometryORBSLAM3()
 void OdometryORBSLAM3::reset(const Transform & initialPose)
 {
 	Odometry::reset(initialPose);
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 3
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 3
 	if(orbslam_)
 	{
 		orbslam_->Shutdown();
@@ -97,7 +96,7 @@ void OdometryORBSLAM3::reset(const Transform & initialPose)
 
 bool OdometryORBSLAM3::canProcessAsyncIMU() const
 {
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 3
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 3
 	return useIMU_;
 #else
 	return false;
@@ -106,7 +105,7 @@ bool OdometryORBSLAM3::canProcessAsyncIMU() const
 
 bool OdometryORBSLAM3::init(const rtabmap::CameraModel & model1, const rtabmap::CameraModel & model2, double stamp,  bool stereo, double baseline)
 {
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 3
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 3
 	std::string vocabularyPath;
 	rtabmap::Parameters::parse(parameters_, rtabmap::Parameters::kOdomORBSLAMVocPath(), vocabularyPath);
 
@@ -116,7 +115,7 @@ bool OdometryORBSLAM3::init(const rtabmap::CameraModel & model1, const rtabmap::
 		return false;
 	}
 	//Load ORB Vocabulary
-	vocabularyPath = uReplaceChar(vocabularyPath, '~', UDirectory::homeDir());
+	vocabularyPath = UDirectory::expandHomeDir(vocabularyPath);
 	if(!UFile::exists(vocabularyPath))
 	{
 		UERROR("ORB_SLAM vocabulary path \"%s\" doesn't exist! (Parameter name=\"%s\")",
@@ -373,7 +372,7 @@ Transform OdometryORBSLAM3::computeTransform(
 {
 	Transform t;
 
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 3
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 3
 	UTimer timer;
 
 	if(useIMU_)
@@ -469,12 +468,12 @@ Transform OdometryORBSLAM3::computeTransform(
 		cv::Mat leftMono = data.imageRaw();
         if(data.imageRaw().channels() == 3) {
 			leftMono = cv::Mat();
-			cv::cvtColor(data.imageRaw(), leftMono, CV_BGR2GRAY);
+			cv::cvtColor(data.imageRaw(), leftMono, cv::COLOR_BGR2GRAY);
 		}
 		cv::Mat rightMono = data.rightRaw();
         if(data.rightRaw().channels() == 3) {
 			rightMono = cv::Mat();
-			cv::cvtColor(data.imageRaw(), rightMono, CV_BGR2GRAY);
+			cv::cvtColor(data.imageRaw(), rightMono, cv::COLOR_BGR2GRAY);
 		}
 		UDEBUG("Adding Stereo Frame %f", data.stamp());
 		Tcw = orbslam_->TrackStereo(leftMono, rightMono, data.stamp(), orbslamImus_);

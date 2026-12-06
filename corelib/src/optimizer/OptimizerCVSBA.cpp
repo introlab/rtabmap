@@ -60,8 +60,12 @@ std::map<int, Transform> OptimizerCVSBA::optimizeBA(
 		const std::map<int, std::vector<CameraModel> > & models,
 		std::map<int, cv::Point3f> & points3DMap,
 		const std::map<int, std::map<int, FeatureBA> > & wordReferences, // <ID words, IDs frames + keypoint/Disparity>)
-		std::set<int> * outliers)
+		BAOutliers * outliers)
 {
+	if(outliers)
+	{
+		outliers->clear();
+	}
 #ifdef RTABMAP_CVSBA
 	// run sba optimization
 	cvsba::Sba sba;
@@ -111,11 +115,11 @@ std::map<int, Transform> OptimizerCVSBA::optimizeBA(
 
 		Transform t = (iter->second * iterModel->second[0].localTransform()).inverse();
 
-		R[oi] = (cv::Mat_<double>(3,3) <<
+		R[oi] = cv::Mat_<double>({3,3}, {
 				(double)t.r11(), (double)t.r12(), (double)t.r13(),
 				(double)t.r21(), (double)t.r22(), (double)t.r23(),
-				(double)t.r31(), (double)t.r32(), (double)t.r33());
-		T[oi] = (cv::Mat_<double>(1,3) << (double)t.x(), (double)t.y(), (double)t.z());
+				(double)t.r31(), (double)t.r32(), (double)t.r33()});
+		T[oi] = cv::Mat_<double>({1,3}, {(double)t.x(), (double)t.y(), (double)t.z()});
 		++oi;
 
 		UDEBUG("Pose %d = %s", iter->first, t.prettyPrint().c_str());

@@ -58,7 +58,8 @@ DBReader::DBReader(const std::string & databasePath,
 				   bool priorsIgnored,
 				   bool imuIgnored,
 				   bool intermediateNodesAreNormalNodes,
-				   const std::vector<Transform> & cameraLocalTransformOverrides) :
+				   const std::vector<Transform> & cameraLocalTransformOverrides,
+				   bool occupancyGridsIgnored) :
 	Camera(frameRate),
 	_paths(uSplit(databasePath, ';')),
 	_odometryIgnored(odometryIgnored),
@@ -76,6 +77,7 @@ DBReader::DBReader(const std::string & databasePath,
 	_startMapId(startMapId),
 	_stopMapId(stopMapId),
 	_cameraLocalTransformOverrides(cameraLocalTransformOverrides),
+	_occupancyGridsIgnored(occupancyGridsIgnored),
 	_dbDriver(0),
 	_currentId(_ids.end()),
 	_previousMapId(-1),
@@ -102,7 +104,8 @@ DBReader::DBReader(const std::list<std::string> & databasePaths,
 				   bool priorsIgnored,
 				   bool imuIgnored,
 				   bool intermediateNodesAreNormalNodes,
-				   const std::vector<Transform> & cameraLocalTransformOverrides) :
+				   const std::vector<Transform> & cameraLocalTransformOverrides,
+				   bool occupancyGridsIgnored) :
 	Camera(frameRate),
    _paths(databasePaths),
 	_odometryIgnored(odometryIgnored),
@@ -120,6 +123,7 @@ DBReader::DBReader(const std::list<std::string> & databasePaths,
 	_startMapId(startMapId),
 	_stopMapId(stopMapId),
 	_cameraLocalTransformOverrides(cameraLocalTransformOverrides),
+	_occupancyGridsIgnored(occupancyGridsIgnored),
 	_dbDriver(0),
 	_currentId(_ids.end()),
 	_previousMapId(-1),
@@ -148,9 +152,8 @@ void DBReader::checkArguments()
 			_cameraIndices.size() != _cameraLocalTransformOverrides.size())
 		{
 			UERROR("Camera local transform overrides (%d) are not the same size than the camera indices (%d). The overrides are ignored.",
-				_cameraLocalTransformOverrides.size(),
-				_cameraIndices.size()
-			);
+				(int)_cameraLocalTransformOverrides.size(),
+				(int)_cameraIndices.size());
 			_cameraLocalTransformOverrides.clear();
 		}
 		for(size_t i=0; i<_cameraLocalTransformOverrides.size(); ++i)
@@ -610,6 +613,14 @@ SensorData DBReader::getNextData(SensorCaptureInfo * info)
 			}
 
 			data.uncompressData();
+			if(_occupancyGridsIgnored)
+			{
+				// Without local occupancy grids, they are regenerated from the
+				// depth images or laser scans (e.g., with new grid parameters).
+				// Memory uses the ones in the input data as is.
+				data.clearCompressedData(false, false, false, true);
+				data.clearRawData(false, false, false, true);
+			}
 			std::map<int, int> cameraOldNewIndices;
 			std::vector<CameraModel> dbModels = data.cameraModels();
 			if(dbModels.empty() && !data.stereoCameraModels().empty())
@@ -625,9 +636,8 @@ SensorData DBReader::getNextData(SensorCaptureInfo * info)
 				_cameraIndices.size() != _cameraLocalTransformOverrides.size())
 			{
 				UERROR("Camera local transform overrides (%d) are not the same size than the camera indices (%d). The overrides are ignored.",
-					_cameraLocalTransformOverrides.size(),
-					_cameraIndices.size()
-				);
+					(int)_cameraLocalTransformOverrides.size(),
+					(int)_cameraIndices.size());
 				_cameraLocalTransformOverrides.clear();
 			}
 
@@ -643,7 +653,7 @@ SensorData DBReader::getNextData(SensorCaptureInfo * info)
 				for(size_t i=0; i<_cameraIndices.size(); ++i)
 				{
 					UASSERT_MSG(_cameraIndices[i] < dbModels.size(), uFormat("DBReader: camera index %ld is not valid (should be between 0 and %ld)",
-						_cameraIndices[i], dbModels.size()-1).c_str());
+						(long)_cameraIndices[i], dbModels.size()-1).c_str());
 
 					int addedCameras = std::max(combinedModels.size(), combinedStereoModels.size());
 

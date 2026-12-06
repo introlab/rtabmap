@@ -1,20 +1,28 @@
 /*
-*  utilite is a cross-platform library with
-*  useful utilities for fast and small developing.
-*  Copyright (C) 2010  Mathieu Labbe
-*
-*  utilite is free library: you can redistribute it and/or modify
-*  it under the terms of the GNU Lesser General Public License as published by
-*  the Free Software Foundation, either version 3 of the License, or
-*  (at your option) any later version.
-*
-*  utilite is distributed in the hope that it will be useful,
-*  but WITHOUT ANY WARRANTY; without even the implied warranty of
-*  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-*  GNU Lesser General Public License for more details.
-*
-*  You should have received a copy of the GNU Lesser General Public License
-*  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+Copyright (c) 2010, Mathieu Labbe
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the copyright holders nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #ifndef UCONVERSION_H
@@ -93,27 +101,80 @@ std::string UTILITE_EXPORT uToUpperCase(const std::string & str);
 std::string UTILITE_EXPORT uToLowerCase(const std::string & str);
 
 /**
- * Convert a number (unsigned int) to a string.
- * @param number the number to convert in a string
- * @return the string
+ * Convert an unsigned integer to a string.
+ * 
+ * This function converts an unsigned integer value to its string representation.
+ * The conversion uses standard decimal notation.
+ * 
+ * Example:
+ * @code
+ * std::string str = uNumber2Str(42u);
+ * // str contains "42"
+ * @endcode
+ * 
+ * @param number the unsigned integer number to convert to a string
+ * @return the string representation of the number
  */
 std::string UTILITE_EXPORT uNumber2Str(unsigned int number);
+
 /**
- * Convert a number (int) to a string.
- * @param number the number to convert in a string
- * @return the string
+ * Convert a signed integer to a string.
+ * 
+ * This function converts a signed integer value to its string representation.
+ * Negative numbers will include a minus sign prefix.
+ * 
+ * Example:
+ * @code
+ * std::string str = uNumber2Str(-42);
+ * // str contains "-42"
+ * @endcode
+ * 
+ * @param number the integer number to convert to a string
+ * @return the string representation of the number (includes minus sign for negative values)
  */
 std::string UTILITE_EXPORT uNumber2Str(int number);
+
 /**
- * Convert a number (float) to a string.
- * @param number the number to convert in a string
- * @return the string
+ * Convert a float to a string.
+ * 
+ * This function converts a floating-point value to its string representation
+ * with configurable precision and format.
+ * 
+ * Example:
+ * @code
+ * std::string str1 = uNumber2Str(3.14159f, 2, false);
+ * // str1 contains "3.14" (scientific notation if needed)
+ * 
+ * std::string str2 = uNumber2Str(3.14159f, 2, true);
+ * // str2 contains "3.14" (fixed decimal notation)
+ * @endcode
+ * 
+ * @param number the float number to convert to a string
+ * @param precision the number of decimal places to display (default: 6)
+ * @param fixed if true, use fixed decimal notation; if false, use scientific notation when appropriate (default: false)
+ * @return the string representation of the number
  */
 std::string UTILITE_EXPORT uNumber2Str(float number, int precision=6, bool fixed = false);
+
 /**
- * Convert a number (double) to a string.
- * @param number the number to convert in a string
- * @return the string
+ * Convert a double to a string.
+ * 
+ * This function converts a double-precision floating-point value to its string
+ * representation with configurable precision and format.
+ * 
+ * Example:
+ * @code
+ * std::string str1 = uNumber2Str(3.141592653589793, 4, false);
+ * // str1 contains "3.1416" (scientific notation if needed)
+ * 
+ * std::string str2 = uNumber2Str(3.141592653589793, 4, true);
+ * // str2 contains "3.1416" (fixed decimal notation)
+ * @endcode
+ * 
+ * @param number the double number to convert to a string
+ * @param precision the number of decimal places to display (default: 6)
+ * @param fixed if true, use fixed decimal notation; if false, use scientific notation when appropriate (default: false)
+ * @return the string representation of the number
  */
 std::string UTILITE_EXPORT uNumber2Str(double number, int precision=6, bool fixed = false);
 
@@ -271,7 +332,12 @@ std::string UTILITE_EXPORT uFormatv (const char *fmt, va_list ap);
 /**
  * Format a string like printf, and return it as a std::string
  */
-std::string UTILITE_EXPORT uFormat (const char *fmt, ...);
+std::string UTILITE_EXPORT uFormat (const char *fmt, ...)
+#if defined(__GNUC__) || defined(__clang__)
+		// Compiler-checked format string (see the note on ULogger::write).
+		__attribute__((format(printf, 1, 2)))
+#endif
+		;
 
 #ifdef _WIN32
 /**

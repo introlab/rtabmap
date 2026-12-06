@@ -45,6 +45,7 @@ DBDriver * DBDriver::create(const ParametersMap & parameters)
 
 DBDriver::DBDriver(const ParametersMap & parameters) :
 	_emptyTrashesTime(0),
+	_descriptorQuantization(Parameters::defaultDbDescriptorQuantization()),
 	_timestampUpdate(false)
 {
 	this->parseParameters(parameters);
@@ -59,6 +60,13 @@ DBDriver::~DBDriver()
 void DBDriver::parseParameters(const ParametersMap & parameters)
 {
 	Parameters::parse(parameters, Parameters::kDbTargetVersion(), _targetVersion);
+	Parameters::parse(parameters, Parameters::kDbDescriptorQuantization(), _descriptorQuantization);
+	if(_descriptorQuantization != 0 && _descriptorQuantization != 8 && _descriptorQuantization != 16)
+	{
+		UERROR("%s=%d is not valid, only 0, 8 or 16 are supported. Descriptors won't be quantized.",
+				Parameters::kDbDescriptorQuantization().c_str(), _descriptorQuantization);
+		_descriptorQuantization = 0;
+	}
 }
 
 void DBDriver::closeConnection(bool save, const std::string & outputUrl)
@@ -332,7 +340,7 @@ void DBDriver::emptyTrashes(bool async)
 	std::map<int, VisualWord*> visualWords;
 	_trashesMutex.lock();
 	{
-		ULOGGER_DEBUG("signatures=%d, visualWords=%d", _trashSignatures.size(), _trashVisualWords.size());
+		ULOGGER_DEBUG("signatures=%d, visualWords=%d", (int)_trashSignatures.size(), (int)_trashVisualWords.size());
 		signatures = _trashSignatures;
 		visualWords = _trashVisualWords;
 		_trashSignatures.clear();
@@ -539,10 +547,10 @@ void DBDriver::updateLaserScan(int nodeId, const LaserScan & scan)
 	_dbSafeAccessMutex.unlock();
 }
 
-void DBDriver::load(VWDictionary & dictionary, bool lastStateOnly) const
+void DBDriver::load(VWDictionary & dictionary, bool lastStateOnly, bool idsOnly) const
 {
 	_dbSafeAccessMutex.lock();
-	this->loadQuery(dictionary, lastStateOnly);
+	this->loadQuery(dictionary, lastStateOnly, idsOnly);
 	_dbSafeAccessMutex.unlock();
 }
 
@@ -623,7 +631,7 @@ void DBDriver::loadSignatures(const std::list<int> & signIds,
 	}
 }
 
-void DBDriver::loadWords(const std::set<int> & wordIds, std::list<VisualWord *> & vws)
+void DBDriver::loadWords(const std::set<int> & wordIds, std::list<VisualWord *> & vws, bool missingWordsExpected)
 {
 	// look up in the trash before the database
 	std::set<int> ids = wordIds;
@@ -655,7 +663,7 @@ void DBDriver::loadWords(const std::set<int> & wordIds, std::list<VisualWord *> 
 	if(ids.size())
 	{
 		_dbSafeAccessMutex.lock();
-		this->loadWordsQuery(ids, vws);
+		this->loadWordsQuery(ids, vws, missingWordsExpected);
 		_dbSafeAccessMutex.unlock();
 		uAppend(vws, puttedBack);
 	}
@@ -707,7 +715,10 @@ void DBDriver::getNodeData(
 			((!images || !s->sensorData().imageCompressed().empty()) &&
 			 (!scan || !s->sensorData().laserScanCompressed().isEmpty()) &&
 			 (!userData || !s->sensorData().userDataCompressed().empty()) &&
-			 (!occupancyGrid || s->sensorData().gridCellSize() != 0.0f))))
+			 (!occupancyGrid ||
+				!s->sensorData().gridGroundCellsCompressed().empty() ||
+				!s->sensorData().gridObstacleCellsCompressed().empty() ||
+				!s->sensorData().gridEmptyCellsCompressed().empty()))))
 		{
 			data = (SensorData)s->sensorData();
 			if(!images)
@@ -1088,7 +1099,7 @@ void DBDriver::getLastMapId(int & mapId) const
 	_dbSafeAccessMutex.unlock();
 }
 
-void DBDriver::getLastWordId(int & id) const
+void DBDriver::getLastWordId(int & id, bool lookInFeatures) const
 {
 	// look in the trash
 	_trashesMutex.lock();
@@ -1100,6 +1111,20 @@ void DBDriver::getLastWordId(int & id) const
 
 	_dbSafeAccessMutex.lock();
 	this->getLastIdQuery("Word", id);
+	if(lookInFeatures)
+	{
+		// Queried separately: getLastIdQuery() returns the table's max even if it is
+		// smaller than the input id.
+		int featureWordId = 0;
+		this->getLastIdQuery(
+				uStrNumCmp(this->getDatabaseVersion(), "0.13.0") >= 0?"Feature":"Map_Node_Word",
+				featureWordId,
+				"word_id");
+		if(featureWordId > id)
+		{
+			id = featureWordId;
+		}
+	}
 	_dbSafeAccessMutex.unlock();
 }
 
@@ -1368,7 +1393,7 @@ void DBDriver::generateGraph(
 			 if(idsInput.size() == 0)
 			 {
 				 this->getAllNodeIds(ids);
-				 UDEBUG("ids.size()=%d", ids.size());
+				 UDEBUG("ids.size()=%d", (int)ids.size());
 				 for(std::map<int, Signature*>::const_iterator iter=otherSignatures.begin(); iter!=otherSignatures.end(); ++iter)
 				 {
 					 ids.insert(iter->first);
@@ -1382,7 +1407,7 @@ void DBDriver::generateGraph(
 			 const char * colorG = "green";
 			 const char * colorP = "pink";
 			 const char * colorNM = "blue";
-			 UINFO("Generating map with %d locations", ids.size());
+			 UINFO("Generating map with %d locations", (int)ids.size());
 			 fprintf(fout, "digraph G {\n");
 			 for(std::set<int>::iterator i=ids.begin(); i!=ids.end(); ++i)
 			 {

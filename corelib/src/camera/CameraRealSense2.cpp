@@ -31,7 +31,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/utilite/UConversion.h>
 #include <rtabmap/utilite/UStl.h>
 #include <rtabmap/utilite/UDirectory.h>
-#include <opencv2/imgproc/types_c.h>
 
 #ifdef RTABMAP_REALSENSE2
 #include <librealsense2/rsutil.h>
@@ -107,10 +106,14 @@ void CameraRealSense2::close()
 			{
 				if(!_sensor.get_active_streams().empty())
 				{
+					std::string sensorName = _sensor.supports(RS2_CAMERA_INFO_NAME) ? _sensor.get_info(RS2_CAMERA_INFO_NAME) : "?";
 					try
 					{
+						UDEBUG("stop() sensor \"%s\"...", sensorName.c_str());
 						_sensor.stop();
+						UDEBUG("stop() sensor \"%s\" done; close()...", sensorName.c_str());
 						_sensor.close();
+						UDEBUG("close() sensor \"%s\" done", sensorName.c_str());
 					}
 					catch(const rs2::error & error)
 					{
@@ -119,12 +122,15 @@ void CameraRealSense2::close()
 				}
 			}
 #ifdef WIN32
+			UDEBUG("Windows-only: Hardware reset (to avoid freezing when clearing devices)...");
 			dev_[i].hardware_reset(); // To avoid freezing on some Windows computers in the following destructor
 			// Don't do this on linux (tested on Ubuntu 18.04, realsense v2.41.0): T265 cannot be restarted
+			UDEBUG("Windows-only: Hardware reset... done");
 #endif
 		}
 		UDEBUG("Clearing devices...");
 		dev_.clear();
+		UDEBUG("Clearing devices... done!");
 	}
 	catch(const rs2::error & error)
 	{
@@ -499,7 +505,7 @@ bool CameraRealSense2::init(const std::string & calibrationFolder, const std::st
 	{
 		// playback (bag recorded by realsense-viewer)
 		dev_.resize(1);
-		dev_[0] = ctx_.load_device(uReplaceChar(deviceId_, '~', UDirectory::homeDir()));
+		dev_[0] = ctx_.load_device(UDirectory::expandHomeDir(deviceId_));
 		playback_ = true;
 		UINFO("Device ID is a bag (\"%s\"), using playback mode", deviceId_.c_str());
 	}
@@ -508,7 +514,14 @@ bool CameraRealSense2::init(const std::string & calibrationFolder, const std::st
 		rs2::device_list list = ctx_.query_devices();
 		if (0 == list.size())
 		{
+#ifdef __APPLE__
+			UERROR("No RealSense2 devices were found! On macOS the RealSense SDK accesses "
+			       "the camera through libusb, which must take the USB interface from the "
+			       "system driver; this requires root privileges. If a device is connected "
+			       "but not detected, run the application with sudo.");
+#else
 			UERROR("No RealSense2 devices were found!");
+#endif
 			return false;
 		}
 
@@ -546,7 +559,12 @@ bool CameraRealSense2::init(const std::string & calibrationFolder, const std::st
 		}
 		catch(const rs2::error & error)
 		{
-			UWARN("%s. Is the camera already used with another app?", error.what());
+#ifdef __APPLE__
+			UERROR("%s. Is the camera already used with another app? On macOS, accessing a "
+			      "RealSense camera requires root privileges, so try running with sudo.", error.what());
+#else
+			UERROR("%s. Is the camera already used with another app?", error.what());
+#endif
 		}
 
 		if (!found)
@@ -607,11 +625,11 @@ bool CameraRealSense2::init(const std::string & calibrationFolder, const std::st
 			{
 				if (closing_)
 				{
-					UDEBUG("The device %d has been disconnected!", i);
+					UDEBUG("The device %d has been disconnected!", (int)i);
 				}
 				else
 				{
-					UERROR("The device %d has been disconnected!", i);
+					UERROR("The device %d has been disconnected!", (int)i);
 				}
 			}
 		}
@@ -1298,8 +1316,14 @@ SensorData CameraRealSense2::captureImage(SensorCaptureInfo * info)
 		int desiredFramesetSize = 2;
 		while ((int)frameset.size() != desiredFramesetSize && timer.elapsed() < 2.0)
 		{
-			// maybe there is a latency with the USB, try again in 100 ms (for the next 2 seconds)
-			frameset = syncer_.wait_for_frames(100);
+			// maybe there is a latency with the USB, try again in 100 ms (for the next 2 seconds).
+			// try_wait_for_frames(): wait_for_frames() throws on timeout, which ended the
+			// 2 seconds at the first 100 ms without frames.
+			rs2::frameset next;
+			if(syncer_.try_wait_for_frames(&next, 100))
+			{
+				frameset = next;
+			}
 		}
 		if ((int)frameset.size() == desiredFramesetSize)
 		{
@@ -1421,7 +1445,7 @@ SensorData CameraRealSense2::captureImage(SensorCaptureInfo * info)
 				cv::Mat bgr;
 				if(rgb.channels() == 3)
 				{
-					cv::cvtColor(rgb, bgr, CV_RGB2BGR);
+					cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);
 				}
 				else
 				{
@@ -1579,7 +1603,9 @@ SensorData CameraRealSense2::captureImage(SensorCaptureInfo * info)
 	{
 		if(!playback_)
 		{
-			UERROR("An error has occurred during frame callback: %s", ex.what());
+			// e.g. "Frame did not arrive in time!" when the system is busy: the
+			// capture is retried (SensorCaptureThread), not an error yet.
+			UWARN("An error has occurred during frame callback: %s", ex.what());
 		}
 	}
 #else

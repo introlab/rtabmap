@@ -33,10 +33,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "rtabmap/utilite/UStl.h"
 #include "rtabmap/utilite/UDirectory.h"
 #include <pcl/common/transforms.h>
-#include <opencv2/imgproc/types_c.h>
 #include <rtabmap/core/odometry/OdometryORBSLAM2.h>
 
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 2
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 2
 #include <System.h>
 #include <thread>
 
@@ -426,7 +425,7 @@ public:
 	        }
 	        else
 	        {
-	            cvtColor(mImGray,mImGray,CV_BGR2GRAY);
+	            cvtColor(mImGray,mImGray,cv::COLOR_BGR2GRAY);
 	        }
 	    }
 	    else if(mImGray.channels()==4)
@@ -437,7 +436,7 @@ public:
 	        }
 	        else
 	        {
-	            cvtColor(mImGray,mImGray,CV_BGRA2GRAY);
+	            cvtColor(mImGray,mImGray,cv::COLOR_BGRA2GRAY);
 	        }
 	    }
 	    if(imGrayRight.channels()==3)
@@ -448,7 +447,7 @@ public:
 			}
 			else
 			{
-				cvtColor(imGrayRight,imGrayRight,CV_BGR2GRAY);
+				cvtColor(imGrayRight,imGrayRight,cv::COLOR_BGR2GRAY);
 			}
 		}
 		else if(imGrayRight.channels()==4)
@@ -459,7 +458,7 @@ public:
 			}
 			else
 			{
-				cvtColor(imGrayRight,imGrayRight,CV_BGRA2GRAY);
+				cvtColor(imGrayRight,imGrayRight,cv::COLOR_BGRA2GRAY);
 			}
 		}
 
@@ -480,14 +479,14 @@ public:
 	        if(mbRGB)
 	            cvtColor(mImGray,mImGray,CV_RGB2GRAY);
 	        else
-	            cvtColor(mImGray,mImGray,CV_BGR2GRAY);
+	            cvtColor(mImGray,mImGray,cv::COLOR_BGR2GRAY);
 	    }
 	    else if(mImGray.channels()==4)
 	    {
 	        if(mbRGB)
 	            cvtColor(mImGray,mImGray,CV_RGBA2GRAY);
 	        else
-	            cvtColor(mImGray,mImGray,CV_BGRA2GRAY);
+	            cvtColor(mImGray,mImGray,cv::COLOR_BGRA2GRAY);
 	    }
 
 	    UASSERT(imDepth.type()==CV_32F);
@@ -557,7 +556,7 @@ public:
 		if(!vocabularyPath.empty())
 		{
 			//Load ORB Vocabulary
-			vocabularyPath = uReplaceChar(vocabularyPath, '~', UDirectory::homeDir());
+			vocabularyPath = UDirectory::expandHomeDir(vocabularyPath);
 			UWARN("Loading ORB Vocabulary: \"%s\". This could take a while...", vocabularyPath.c_str());
 			mpVocabulary = new ORBVocabulary();
 			bool bVocLoad = mpVocabulary->loadFromTextFile(vocabularyPath);
@@ -822,21 +821,21 @@ namespace rtabmap {
 
 OdometryORBSLAM2::OdometryORBSLAM2(const ParametersMap & parameters) :
 	Odometry(parameters)
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 2
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 2
     ,
 	orbslam_(0),
 	firstFrame_(true),
 	previousPose_(Transform::getIdentity())
 #endif
 {
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 2
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 2
 	orbslam_ = new ORBSLAM2System(parameters);
 #endif
 }
 
 OdometryORBSLAM2::~OdometryORBSLAM2()
 {
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 2
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 2
 	if(orbslam_)
 	{
 		delete orbslam_;
@@ -847,7 +846,7 @@ OdometryORBSLAM2::~OdometryORBSLAM2()
 void OdometryORBSLAM2::reset(const Transform & initialPose)
 {
 	Odometry::reset(initialPose);
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 2
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 2
 	if(orbslam_)
 	{
 		orbslam_->shutdown();
@@ -866,7 +865,7 @@ Transform OdometryORBSLAM2::computeTransform(
 {
 	Transform t;
 
-#if defined(RTABMAP_ORB_SLAM) and RTABMAP_ORB_SLAM == 2
+#if defined(RTABMAP_ORB_SLAM) && RTABMAP_ORB_SLAM == 2
 	UTimer timer;
 
 	if(data.imageRaw().empty() ||

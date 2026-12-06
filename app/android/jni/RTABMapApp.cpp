@@ -204,7 +204,7 @@ rtabmap::ParametersMap RTABMapApp::getRtabmapParameters()
         uInsert(parameters, rtabmap::ParametersPair(rtabmap::Parameters::kRtabmapMaxRetrieved(), "0"));      // deactivate global retrieval
         uInsert(parameters, rtabmap::ParametersPair(rtabmap::Parameters::kRGBDMaxLocalRetrieved(), "0"));    // deactivate local retrieval
         uInsert(parameters, rtabmap::ParametersPair(rtabmap::Parameters::kMemMapLabelsAdded(), "false"));    // don't create map labels
-        uInsert(parameters, rtabmap::ParametersPair(rtabmap::Parameters::kRtabmapMemoryThr(), "2"));         // keep the WM empty
+        uInsert(parameters, rtabmap::ParametersPair(rtabmap::Parameters::kRtabmapMemoryThr(), "1"));         // keep the WM empty
         uInsert(parameters, rtabmap::ParametersPair(rtabmap::Parameters::kMemSTMSize(), "1"));               // STM=1 -->
         uInsert(parameters, rtabmap::ParametersPair(rtabmap::Parameters::kRGBDProximityBySpace(), "false"));
         uInsert(parameters, rtabmap::ParametersPair(rtabmap::Parameters::kRGBDLinearUpdate(), "0"));
@@ -3226,7 +3226,7 @@ int RTABMapApp::setMappingParameter(const std::string & key, const std::string &
 	}
 	else
 	{
-		UERROR(uFormat("Key \"%s\" doesn't exist!", compatibleKey.c_str()).c_str());
+		UERROR("Key \"%s\" doesn't exist!", compatibleKey.c_str());
 		return -1;
 	}
 }
@@ -4730,14 +4730,14 @@ void RTABMapApp::postOdometryEvent(
 						}
 						rtabmap::Transform rgbToDepth = motion*rgbFrame.inverse()*depthFrame;
 						float scale = (float)outputDepth.cols/(float)outputRGB.cols;
-						cv::Mat colorK = (cv::Mat_<double>(3,3) <<
+						cv::Mat colorK = cv::Mat_<double>({3,3}, {
 								rgb_fx*scale, 0, rgb_cx*scale,
 								0, rgb_fy*scale, rgb_cy*scale,
-								0, 0, 1);
-						cv::Mat depthK = (cv::Mat_<double>(3,3) <<
+								0, 0, 1});
+						cv::Mat depthK = cv::Mat_<double>({3,3}, {
 								depth_fx, 0, depth_cx,
 								0, depth_fy, depth_cy,
-								0, 0, 1);
+								0, 0, 1});
 						cv::Mat regConfidence;
 						outputDepth = rtabmap::util2d::registerDepth(outputDepth, outputDepthConfidence, depthK, outputDepth.size(), colorK, rgbToDepth, regConfidence);
 						outputDepthConfidence = regConfidence;

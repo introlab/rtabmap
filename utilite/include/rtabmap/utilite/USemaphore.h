@@ -1,20 +1,28 @@
 /*
-*  utilite is a cross-platform library with
-*  useful utilities for fast and small developing.
-*  Copyright (C) 2010  Mathieu Labbe
-*
-*  utilite is free library: you can redistribute it and/or modify
-*  it under the terms of the GNU Lesser General Public License as published by
-*  the Free Software Foundation, either version 3 of the License, or
-*  (at your option) any later version.
-*
-*  utilite is distributed in the hope that it will be useful,
-*  but WITHOUT ANY WARRANTY; without even the implied warranty of
-*  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-*  GNU Lesser General Public License for more details.
-*
-*  You should have received a copy of the GNU Lesser General Public License
-*  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+Copyright (c) 2010, Mathieu Labbe
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the copyright holders nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 /*
@@ -29,6 +37,7 @@
 
 #ifdef _WIN32
 #include "rtabmap/utilite/Win32/UWin32.h"
+#include <atomic>
 #define SEM_VALUE_MAX ((int) ((~0u) >> 1))
 #else
 #include <pthread.h>
@@ -59,6 +68,9 @@ public:
 	 * @param n number to initialize
 	 */
 	USemaphore( int initValue = 0 )
+#ifdef _WIN32
+		: _count(initValue)
+#endif
 	{
 #ifdef _WIN32
 		S = CreateSemaphore(0,initValue,SEM_VALUE_MAX,0);
@@ -94,6 +106,9 @@ public:
 		while(n-- > 0 && rt==0)
 		{
 			rt = WaitForSingleObject((HANDLE)S, ms<=0?INFINITE:ms);
+			if(rt == 0) {
+				--_count;
+			}
 		}
 		return rt == 0;
 	}
@@ -133,44 +148,67 @@ public:
 
 	/*
 	 * Try to acquire the semaphore, not a blocking call.
-	 * @return false if the semaphore can't be taken without waiting (value <= 0), true otherwise
+	 * @return 0 if the semaphore was acquired, EAGAIN if it couldn't be taken
+	 *         without waiting.
+	 * @note The Windows overload takes no argument (it always acquires 1).
 	 */
 #ifdef _WIN32
 	int acquireTry() const
 	{
-		return ((WaitForSingleObject((HANDLE)S,INFINITE)==WAIT_OBJECT_0)?0:EAGAIN);
+		// Non-blocking try-acquire: timeout 0, not INFINITE. INFINITE here
+		// turned this into a blocking acquire and hung tests when the count
+		// reached 0.
+		if(WaitForSingleObject((HANDLE)S, 0) == WAIT_OBJECT_0)
+		{
+			--_count;
+			return 0;
+		}
+		return EAGAIN;
 	}
 #else
+	/**
+	 * @param n the number to acquire.
+	 */
 	int acquireTry(int n)
 	{
 		pthread_mutex_lock(&_waitMutex);
 		if(n > _available)
 		{
 			pthread_mutex_unlock(&_waitMutex);
-			return false;
+			return EAGAIN;
 		}
 		_available -= n;
 		pthread_mutex_unlock(&_waitMutex);
-		return true;
+		return 0;
 	}
 #endif
 
 	/**
-	 * Release the semaphore, increasing its value by 1 and
+	 * Release the semaphore, increasing its value by n and
 	 * signaling waiting threads (which called acquire()).
+	 * @param n the number to release.
+	 * @return 0 on success, ERANGE if the release would push the semaphore over
+	 *         SEM_VALUE_MAX (the count is then left unchanged). The Unix
+	 *         implementation cannot fail and always returns 0.
 	 */
 #ifdef _WIN32
 	int release(int n = 1) const
 	{
-		return (ReleaseSemaphore((HANDLE)S,n,0)?0:ERANGE);
+		if(ReleaseSemaphore((HANDLE)S, n, 0))
+		{
+			_count += n;
+			return 0;
+		}
+		return ERANGE;
 	}
 #else
-	void release(int n = 1)
+	int release(int n = 1)
 	{
 		pthread_mutex_lock(&_waitMutex);
 		_available += n;
 		pthread_cond_broadcast(&_cond);
 		pthread_mutex_unlock(&_waitMutex);
+		return 0;
 	}
 #endif
 
@@ -181,7 +219,11 @@ public:
 #ifdef _WIN32
 	int value() const
 	{
-		LONG V = -1; ReleaseSemaphore((HANDLE)S,0,&V); return V;
+		// ReleaseSemaphore(S, 0, &V) returns FALSE on Windows (release count
+		// must be >= 1) and never writes V, so we mirror the count in an atomic
+		// instead. The value is eventually-consistent under concurrent
+		// acquire/release but accurate at quiescence.
+		return (int)_count.load();
 	}
 #else
 	int value()
@@ -204,6 +246,7 @@ public:
 	{
 		CloseHandle(S);
 		S = CreateSemaphore(0,init,SEM_VALUE_MAX,0);
+		_count = init;
 	}
 #endif
 
@@ -212,6 +255,7 @@ private:
 #ifdef _WIN32
 	USemaphore(const USemaphore &S){}
 	HANDLE S;
+	mutable std::atomic<long> _count;
 #else
 	USemaphore(const USemaphore &):_available(0){}
 	pthread_mutex_t _waitMutex;

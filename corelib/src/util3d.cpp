@@ -41,7 +41,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <pcl/common/transforms.h>
 #include <pcl/common/common.h>
 #include <opencv2/imgproc/imgproc.hpp>
-#include <opencv2/imgproc/types_c.h>
 
 namespace rtabmap
 {
@@ -49,7 +48,7 @@ namespace rtabmap
 namespace util3d
 {
 
-cv::Mat bgrFromCloud(const pcl::PointCloud<pcl::PointXYZRGBA> & cloud, bool bgrOrder)
+cv::Mat rgbFromCloud(const pcl::PointCloud<pcl::PointXYZRGBA> & cloud, bool bgrOrder)
 {
 	cv::Mat frameBGR = cv::Mat(cloud.height,cloud.width,CV_8UC3);
 
@@ -77,13 +76,9 @@ cv::Mat bgrFromCloud(const pcl::PointCloud<pcl::PointXYZRGBA> & cloud, bool bgrO
 // return float image in meter
 cv::Mat depthFromCloud(
 		const pcl::PointCloud<pcl::PointXYZRGBA> & cloud,
-		float & fx,
-		float & fy,
 		bool depth16U)
 {
 	cv::Mat frameDepth = cv::Mat(cloud.height,cloud.width,depth16U?CV_16UC1:CV_32FC1);
-	fx = 0.0f; // needed to reconstruct the cloud
-	fy = 0.0f; // needed to reconstruct the cloud
 	for(unsigned int h = 0; h < cloud.height; h++)
 	{
 		for(unsigned int w = 0; w < cloud.width; w++)
@@ -103,32 +98,6 @@ cv::Mat depthFromCloud(
 			{
 				frameDepth.at<float>(h,w) = depth;
 			}
-
-			// update constants
-			if(fx == 0.0f &&
-			   uIsFinite(cloud.at(h*cloud.width + w).x) &&
-			   uIsFinite(depth) &&
-			   w != cloud.width/2 &&
-			   depth > 0)
-			{
-				fx = cloud.at(h*cloud.width + w).x / ((float(w) - float(cloud.width)/2.0f) * depth);
-				if(depth16U)
-				{
-					fx*=1000.0f;
-				}
-			}
-			if(fy == 0.0f &&
-			   uIsFinite(cloud.at(h*cloud.width + w).y) &&
-			   uIsFinite(depth) &&
-			   h != cloud.height/2 &&
-			   depth > 0)
-			{
-				fy = cloud.at(h*cloud.width + w).y / ((float(h) - float(cloud.height)/2.0f) * depth);
-				if(depth16U)
-				{
-					fy*=1000.0f;
-				}
-			}
 		}
 	}
 	return frameDepth;
@@ -138,16 +107,12 @@ cv::Mat depthFromCloud(
 void rgbdFromCloud(const pcl::PointCloud<pcl::PointXYZRGBA> & cloud,
 		cv::Mat & frameBGR,
 		cv::Mat & frameDepth,
-		float & fx,
-		float & fy,
 		bool bgrOrder,
 		bool depth16U)
 {
 	frameDepth = cv::Mat(cloud.height,cloud.width,depth16U?CV_16UC1:CV_32FC1);
 	frameBGR = cv::Mat(cloud.height,cloud.width,CV_8UC3);
 
-	fx = 0.0f; // needed to reconstruct the cloud
-	fy = 0.0f; // needed to reconstruct the cloud
 	for(unsigned int h = 0; h < cloud.height; h++)
 	{
 		for(unsigned int w = 0; w < cloud.width; w++)
@@ -181,32 +146,6 @@ void rgbdFromCloud(const pcl::PointCloud<pcl::PointXYZRGBA> & cloud,
 			else
 			{
 				frameDepth.at<float>(h,w) = depth;
-			}
-
-			// update constants
-			if(fx == 0.0f &&
-			   uIsFinite(cloud.at(h*cloud.width + w).x) &&
-			   uIsFinite(depth) &&
-			   w != cloud.width/2 &&
-			   depth > 0)
-			{
-				fx = 1.0f/(cloud.at(h*cloud.width + w).x / ((float(w) - float(cloud.width)/2.0f) * depth));
-				if(depth16U)
-				{
-					fx/=1000.0f;
-				}
-			}
-			if(fy == 0.0f &&
-			   uIsFinite(cloud.at(h*cloud.width + w).y) &&
-			   uIsFinite(depth) &&
-			   h != cloud.height/2 &&
-			   depth > 0)
-			{
-				fy = 1.0f/(cloud.at(h*cloud.width + w).y / ((float(h) - float(cloud.height)/2.0f) * depth));
-				if(depth16U)
-				{
-					fy/=1000.0f;
-				}
 			}
 		}
 	}
@@ -892,7 +831,7 @@ pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloudFromStereoImages(
 	cv::Mat leftMono;
 	if(leftColor.channels() == 3)
 	{
-		cv::cvtColor(leftColor, leftMono, CV_BGR2GRAY);
+		cv::cvtColor(leftColor, leftMono, cv::COLOR_BGR2GRAY);
 	}
 	else
 	{
@@ -902,7 +841,7 @@ pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloudFromStereoImages(
 	cv::Mat rightMono;
 	if(rightColor.channels() == 3)
 	{
-		cv::cvtColor(rightColor, rightMono, CV_BGR2GRAY);
+		cv::cvtColor(rightColor, rightMono, cv::COLOR_BGR2GRAY);
 	}
 	else
 	{
@@ -1038,7 +977,7 @@ std::vector<pcl::PointCloud<pcl::PointXYZ>::Ptr> cloudsFromSensorData(
 		cv::Mat leftMono;
 		if(sensorData.imageRaw().channels() == 3)
 		{
-			cv::cvtColor(sensorData.imageRaw(), leftMono, CV_BGR2GRAY);
+			cv::cvtColor(sensorData.imageRaw(), leftMono, cv::COLOR_BGR2GRAY);
 		}
 		else
 		{
@@ -1048,7 +987,7 @@ std::vector<pcl::PointCloud<pcl::PointXYZ>::Ptr> cloudsFromSensorData(
 		cv::Mat rightMono;
 		if(sensorData.rightRaw().channels() == 3)
 		{
-			cv::cvtColor(sensorData.rightRaw(), rightMono, CV_BGR2GRAY);
+			cv::cvtColor(sensorData.rightRaw(), rightMono, cv::COLOR_BGR2GRAY);
 		}
 		else
 		{
@@ -1465,28 +1404,25 @@ pcl::PointCloud<pcl::PointXYZ> laserScanFromDepthImages(
 		float minDepth)
 {
 	pcl::PointCloud<pcl::PointXYZ> scan;
+	UASSERT(!depthImages.empty() && !cameraModels.empty());
 	UASSERT(int((depthImages.cols/cameraModels.size())*cameraModels.size()) == depthImages.cols);
 	int subImageWidth = depthImages.cols/cameraModels.size();
 	for(int i=(int)cameraModels.size()-1; i>=0; --i)
 	{
-		if(cameraModels[i].isValidForProjection())
-		{
-			cv::Mat depth = cv::Mat(depthImages, cv::Rect(subImageWidth*i, 0, subImageWidth, depthImages.rows));
+		UASSERT(cameraModels[i].isValidForProjection());
+		UASSERT(cameraModels[i].imageWidth() == subImageWidth);
+		UASSERT(subImageWidth*(i+1) <= depthImages.cols);
+		cv::Mat depth = cv::Mat(depthImages, cv::Rect(subImageWidth*i, 0, subImageWidth, depthImages.rows));
 
-			scan += laserScanFromDepthImage(
-					depth,
-					cameraModels[i].fx(),
-					cameraModels[i].fy(),
-					cameraModels[i].cx(),
-					cameraModels[i].cy(),
-					maxDepth,
-					minDepth,
-					cameraModels[i].localTransform());
-		}
-		else
-		{
-			UERROR("Camera model %d is invalid", i);
-		}
+		scan += laserScanFromDepthImage(
+				depth,
+				cameraModels[i].fx(),
+				cameraModels[i].fy(),
+				cameraModels[i].cx(),
+				cameraModels[i].cy(),
+				maxDepth,
+				minDepth,
+				cameraModels[i].localTransform());
 	}
 	return scan;
 }
@@ -2392,9 +2328,58 @@ pcl::PCLPointCloud2::Ptr laserScanToPointCloud2(const LaserScan & laserScan, con
 	{
 		pcl::toPCLPointCloud2(*laserScanToPointCloud(laserScan, transform), *cloud);
 	}
-	else if(laserScan.format() == LaserScan::kXYI || laserScan.format() == LaserScan::kXYZI || laserScan.format() == LaserScan::kXYZIT || laserScan.format() == LaserScan::kXYZIRT)
+	else if(laserScan.format() == LaserScan::kXYI || laserScan.format() == LaserScan::kXYZI)
 	{
 		pcl::toPCLPointCloud2(*laserScanToPointCloudI(laserScan, transform), *cloud);
+	}
+	else if(laserScan.format() == LaserScan::kXYZIT || laserScan.format() == LaserScan::kXYZIRT)
+	{
+		// PCL has no point type with time (and ring): append them to the XYZI fields, with
+		// the types laserScanFromPointCloud() reads back (time FLOAT32, ring UINT16).
+		pcl::PCLPointCloud2 xyzi;
+		pcl::toPCLPointCloud2(*laserScanToPointCloudI(laserScan, transform), xyzi);
+		const bool hasRing = laserScan.format() == LaserScan::kXYZIRT;
+
+		cloud->header = xyzi.header;
+		cloud->height = xyzi.height;
+		cloud->width = xyzi.width;
+		cloud->is_bigendian = xyzi.is_bigendian;
+		cloud->is_dense = xyzi.is_dense;
+		cloud->fields = xyzi.fields;
+		pcl::PCLPointField time;
+		time.name = "time";
+		time.offset = xyzi.point_step;
+		time.datatype = pcl::PCLPointField::FLOAT32;
+		time.count = 1;
+		cloud->fields.push_back(time);
+		cloud->point_step = xyzi.point_step + 4;
+		pcl::PCLPointField ring;
+		if(hasRing)
+		{
+			ring.name = "ring";
+			ring.offset = cloud->point_step;
+			ring.datatype = pcl::PCLPointField::UINT16;
+			ring.count = 1;
+			cloud->fields.push_back(ring);
+			cloud->point_step += 4; // keep points 4-byte aligned
+		}
+		cloud->row_step = cloud->point_step * cloud->width;
+		cloud->data.resize(size_t(cloud->row_step) * cloud->height, 0);
+
+		const int cols = laserScan.data().cols;
+		const size_t points = size_t(cloud->width) * cloud->height;
+		for(size_t i=0; i<points; ++i)
+		{
+			unsigned char * dst = &cloud->data[i * cloud->point_step];
+			memcpy(dst, &xyzi.data[i * xyzi.point_step], xyzi.point_step);
+			const float * src = laserScan.data().ptr<float>(int(i) / cols, int(i) % cols);
+			memcpy(dst + time.offset, src + laserScan.getTimeOffset(), sizeof(float));
+			if(hasRing)
+			{
+				const std::uint16_t r = (std::uint16_t)src[laserScan.getRingOffset()];
+				memcpy(dst + ring.offset, &r, sizeof(r));
+			}
+		}
 	}
 	else if(laserScan.format() == LaserScan::kXYNormal || laserScan.format() == LaserScan::kXYZNormal)
 	{
@@ -2630,11 +2615,7 @@ pcl::PointXYZRGB laserScanToPointRGB(const LaserScan & laserScan, int index, uns
 
 	if(laserScan.hasRGB())
 	{
-		int * ptrInt = (int*)ptr;
-		int indexRGB = laserScan.getRGBOffset();
-		output.b = (unsigned char)(ptrInt[indexRGB] & 0xFF);
-		output.g = (unsigned char)((ptrInt[indexRGB] >> 8) & 0xFF);
-		output.r = (unsigned char)((ptrInt[indexRGB] >> 16) & 0xFF);
+		LaserScan::unpackRGB(ptr[laserScan.getRGBOffset()], output.r, output.g, output.b);
 	}
 	else if(laserScan.hasIntensity())
 	{
@@ -2696,11 +2677,7 @@ pcl::PointXYZRGBNormal laserScanToPointRGBNormal(const LaserScan & laserScan, in
 
 	if(laserScan.hasRGB())
 	{
-		int * ptrInt = (int*)ptr;
-		int indexRGB = laserScan.getRGBOffset();
-		output.b = (unsigned char)(ptrInt[indexRGB] & 0xFF);
-		output.g = (unsigned char)((ptrInt[indexRGB] >> 8) & 0xFF);
-		output.r = (unsigned char)((ptrInt[indexRGB] >> 16) & 0xFF);
+		LaserScan::unpackRGB(ptr[laserScan.getRGBOffset()], output.r, output.g, output.b);
 	}
 	else if(laserScan.hasIntensity())
 	{
@@ -3326,7 +3303,7 @@ std::vector<std::pair< std::pair<int, int>, pcl::PointXY> > projectCloudToCamera
 		return pointToPixel;
 
 	std::string msg = uFormat("Computing visible points per cam (%d points, %d cams)", (int)cloud.size(), (int)cameraPoses.size());
-	UINFO(msg.c_str());
+	UINFO("%s", msg.c_str());
 	if(state && !state->callback(msg))
 	{
 		//cancelled!
@@ -3455,11 +3432,11 @@ std::vector<std::pair< std::pair<int, int>, pcl::PointXY> > projectCloudToCamera
 				if(count == 0)
 				{
 					registered.clear();
-					UINFO("No points projected in camera %d/%d", pter->first, camIndex);
+					UINFO("No points projected in camera %d/%d", pter->first, (int)camIndex);
 				}
 				else
 				{
-					UDEBUG("%d points projected in camera %d/%d", count, pter->first, camIndex);
+					UDEBUG("%d points projected in camera %d/%d", count, pter->first, (int)camIndex);
 				}
 				for(int u=0; u<imageSize.width; ++u)
 				{
@@ -3517,7 +3494,7 @@ std::vector<std::pair< std::pair<int, int>, pcl::PointXY> > projectCloudToCamera
 		}
 
 		msg = uFormat("Processed camera %d/%d", (int)cameraProcessed+1, (int)cameraPoses.size());
-		UINFO(msg.c_str());
+		UINFO("%s", msg.c_str());
 		if(state && !state->callback(msg))
 		{
 			//cancelled!
@@ -3528,7 +3505,7 @@ std::vector<std::pair< std::pair<int, int>, pcl::PointXY> > projectCloudToCamera
 	}
 
 	msg = uFormat("Select best camera for %d points...", (int)cloud.size());
-	UINFO(msg.c_str());
+	UINFO("%s", msg.c_str());
 	if(state && !state->callback(msg))
 	{
 		//cancelled!
@@ -3561,8 +3538,8 @@ std::vector<std::pair< std::pair<int, int>, pcl::PointXY> > projectCloudToCamera
 		}
 	}
 
-	msg = uFormat("Process %d points...done! (%d [%d%%] projected in cameras)", (int)cloud.size(), colorized, colorized*100/cloud.size());
-	UINFO(msg.c_str());
+	msg = uFormat("Process %d points...done! (%d [%d%%] projected in cameras)", (int)cloud.size(), colorized, (int)(colorized*100/cloud.size()));
+	UINFO("%s", msg.c_str());
 	if(state)
 	{
 		state->callback(msg);
@@ -3845,17 +3822,12 @@ pcl::PointCloud<pcl::PointXYZ>::Ptr loadCloud(
 	return util3d::transformPointCloud(cloud, transform);
 }
 
-LaserScan deskew(
+static LaserScan deskewImpl(
 		const LaserScan & input,
 		double inputStamp,
-		const rtabmap::Transform & velocity)
+		const std::function<rtabmap::Transform(double)> & motion,
+		bool slerp)
 {
-	if(velocity.isNull())
-	{
-		UERROR("velocity should be valid!");
-		return LaserScan();
-	}
-
 	if(!input.hasTime())
 	{
 		UERROR("input scan doesn't have a \"time\" channel! Supported formats: \"%s\", \"%s\".",
@@ -3875,8 +3847,8 @@ LaserScan deskew(
 	// Get latest timestamp
 	double firstStamp;
 	double lastStamp;
-	firstStamp = inputStamp + input.data().ptr<float>(0, 0)[offsetTime];
-	lastStamp = inputStamp + input.data().ptr<float>(0, input.size()-1)[offsetTime];
+	firstStamp = inputStamp + input.field(0, offsetTime);
+	lastStamp = inputStamp + input.field(input.size()-1, offsetTime);
 
 	if(lastStamp <= firstStamp)
 	{
@@ -3884,33 +3856,28 @@ LaserScan deskew(
 		return LaserScan();
 	}
 
+	// With slerp, the poses of the base frame at the first and last stamps (relative to
+	// the base frame at inputStamp), interpolated in between
 	rtabmap::Transform firstPose;
 	rtabmap::Transform lastPose;
-
-	float vx,vy,vz, vroll,vpitch,vyaw;
-	velocity.getTranslationAndEulerAngles(vx,vy,vz, vroll,vpitch,vyaw);
-
-	//  1- The pose of base frame in odom frame at first stamp
-	//  2- The pose of base frame in odom frame at last stamp
-	double dt1 = firstStamp - inputStamp;
-	double dt2 = lastStamp - inputStamp;
-
-	firstPose = rtabmap::Transform(vx*dt1, vy*dt1, vz*dt1, vroll*dt1, vpitch*dt1, vyaw*dt1);
-	lastPose = rtabmap::Transform(vx*dt2, vy*dt2, vz*dt2, vroll*dt2, vpitch*dt2, vyaw*dt2);
-
-	if(firstPose.isNull())
+	if(slerp)
 	{
-		UERROR("Could not get transform between stamps %f and %f!",
-				firstStamp,
-				inputStamp);
-		return LaserScan();
-	}
-	if(lastPose.isNull())
-	{
-		UERROR("Could not get transform between stamps %f and %f!",
-				lastStamp,
-				inputStamp);
-		return LaserScan();
+		firstPose = motion(firstStamp);
+		lastPose = motion(lastStamp);
+		if(firstPose.isNull())
+		{
+			UERROR("Could not get transform between stamps %f and %f!",
+					firstStamp,
+					inputStamp);
+			return LaserScan();
+		}
+		if(lastPose.isNull())
+		{
+			UERROR("Could not get transform between stamps %f and %f!",
+					lastStamp,
+					inputStamp);
+			return LaserScan();
+		}
 	}
 
 	double stamp;
@@ -3926,7 +3893,8 @@ LaserScan deskew(
 	cv::Mat output(1, input.size(), CV_32FC(outputChannels));
 	int offsetIntensity = input.getIntensityOffset();
 	bool isLocalTransformIdentity = input.localTransform().isIdentity();
-	Transform localTransformInv = input.localTransform().inverse();
+	const Eigen::Affine3f localTransform = input.localTransform().toEigen3f();
+	const Eigen::Affine3f localTransformInv = input.localTransform().inverse().toEigen3f();
 
 	bool timeOnColumns = input.data().cols > input.data().rows;
 	int oi = 0;
@@ -3939,10 +3907,16 @@ LaserScan deskew(
 		// ring4  ring3 ...
 		for(int u=0; u<input.data().cols; ++u)
 		{
-			const float * inputPtr = input.data().ptr<float>(0, u);
+			const float * inputPtr = input.point(u);
 			stamp = inputStamp + inputPtr[offsetTime];
-			rtabmap::Transform transform = firstPose.interpolate((stamp-firstStamp) / scanTime, lastPose);
+			rtabmap::Transform transform = slerp?firstPose.interpolate((stamp-firstStamp) / scanTime, lastPose):motion(stamp);
+			if(transform.isNull())
+			{
+				UERROR("Could not get transform between stamps %f and %f!", stamp, inputStamp);
+				return LaserScan();
+			}
 
+			const Eigen::Affine3f transformEigen = transform.toEigen3f();
 			for(int v=0; v<input.data().rows; ++v)
 			{
 				inputPtr = input.data().ptr<float>(v, u);
@@ -3951,12 +3925,12 @@ LaserScan deskew(
 				{
 					if(!isLocalTransformIdentity)
 					{
-						pt = rtabmap::util3d::transformPoint(pt, input.localTransform());
+						pt = pcl::transformPoint(pt, localTransform);
 					}
-					pt = rtabmap::util3d::transformPoint(pt, transform);
+					pt = pcl::transformPoint(pt, transformEigen);
 					if(!isLocalTransformIdentity)
 					{
-						pt = rtabmap::util3d::transformPoint(pt, localTransformInv);
+						pt = pcl::transformPoint(pt, localTransformInv);
 					}
 					float * dataPtr = output.ptr<float>(0, oi++);
 					dataPtr[0] = pt.x;
@@ -3983,8 +3957,14 @@ LaserScan deskew(
 		{
 			const float * inputPtr = input.data().ptr<float>(v, 0);
 			stamp = inputStamp + inputPtr[offsetTime];
-			rtabmap::Transform transform = firstPose.interpolate((stamp-firstStamp) / scanTime, lastPose);
+			rtabmap::Transform transform = slerp?firstPose.interpolate((stamp-firstStamp) / scanTime, lastPose):motion(stamp);
+			if(transform.isNull())
+			{
+				UERROR("Could not get transform between stamps %f and %f!", stamp, inputStamp);
+				return LaserScan();
+			}
 
+			const Eigen::Affine3f transformEigen = transform.toEigen3f();
 			for(int u=0; u<input.data().cols; ++u)
 			{
 				inputPtr = input.data().ptr<float>(v, u);
@@ -3993,12 +3973,12 @@ LaserScan deskew(
 				{
 					if(!isLocalTransformIdentity)
 					{
-						pt = rtabmap::util3d::transformPoint(pt, input.localTransform());
+						pt = pcl::transformPoint(pt, localTransform);
 					}
-					pt = rtabmap::util3d::transformPoint(pt, transform);
+					pt = pcl::transformPoint(pt, transformEigen);
 					if(!isLocalTransformIdentity)
 					{
-						pt = rtabmap::util3d::transformPoint(pt, localTransformInv);
+						pt = pcl::transformPoint(pt, localTransformInv);
 					}
 					float * dataPtr = output.ptr<float>(0, oi++);
 					dataPtr[0] = pt.x;
@@ -4017,6 +3997,42 @@ LaserScan deskew(
 	output = cv::Mat(output, cv::Range::all(), cv::Range(0, oi));
 	UDEBUG("Lidar deskewing time=%fs", processingTime.elapsed());
 	return LaserScan(output, input.maxPoints(), input.rangeMax(), outputFormat, input.localTransform());
+}
+
+LaserScan deskew(
+		const LaserScan & input,
+		double inputStamp,
+		const rtabmap::Transform & velocity)
+{
+	if(velocity.isNull())
+	{
+		UERROR("velocity should be valid!");
+		return LaserScan();
+	}
+	float vx,vy,vz, vroll,vpitch,vyaw;
+	velocity.getTranslationAndEulerAngles(vx,vy,vz, vroll,vpitch,vyaw);
+	// The pose of the base frame at a stamp relative to the one at inputStamp, with a
+	// constant velocity: computed at the first and last stamps, interpolated in between
+	auto motion = [&](double stamp)
+	{
+		const double dt = stamp - inputStamp;
+		return rtabmap::Transform(vx*dt, vy*dt, vz*dt, vroll*dt, vpitch*dt, vyaw*dt);
+	};
+	return deskewImpl(input, inputStamp, motion, true);
+}
+
+LaserScan deskew(
+		const LaserScan & input,
+		double inputStamp,
+		const std::function<rtabmap::Transform(double stamp)> & motion,
+		bool slerp)
+{
+	if(!motion)
+	{
+		UERROR("motion should be set!");
+		return LaserScan();
+	}
+	return deskewImpl(input, inputStamp, motion, slerp);
 }
 
 

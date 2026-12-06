@@ -36,7 +36,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "rtabmap/utilite/UMath.h"
 #include "rtabmap/utilite/ULogger.h"
 #include "rtabmap/utilite/UTimer.h"
-#include <opencv2/imgproc/imgproc_c.h>
 #include <opencv2/core/version.hpp>
 #include <opencv2/opencv_modules.hpp>
 
@@ -49,10 +48,15 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #endif
 #if defined(RTABMAP_TORCH) && defined(RTABMAP_PYTHON)
 #include "superpoint_rpautrat/SuperpointRpautrat.h"
+#include <rtabmap/core/PythonInterface.h>
 #endif
 
 #ifdef RTABMAP_PYTHON
 #include "python/PyDetector.h"
+#endif
+
+#ifdef RTABMAP_ONNXRUNTIME
+#include "onnx/OnnxDetector.h"
 #endif
 
 #if CV_MAJOR_VERSION < 3
@@ -303,7 +307,7 @@ void Feature2D::limitKeypoints(std::vector<cv::KeyPoint> & keypoints, std::vecto
 		cv::Mat descriptorsTmp;
 		if(ssc)
 		{
-			ULOGGER_DEBUG("too many words (%d), removing words with SSC", keypoints.size());
+			ULOGGER_DEBUG("too many words (%d), removing words with SSC", (int)keypoints.size());
 
 			// Sorting keypoints by deacreasing order of strength
 			std::vector<float> responseVector;
@@ -355,7 +359,7 @@ void Feature2D::limitKeypoints(std::vector<cv::KeyPoint> & keypoints, std::vecto
 		}
 		else
 		{
-			ULOGGER_DEBUG("too many words (%d), removing words with the hessian threshold", keypoints.size());
+			ULOGGER_DEBUG("too many words (%d), removing words with the hessian threshold", (int)keypoints.size());
 			// Remove words under the new hessian threshold
 
 			// Sort words by hessian
@@ -419,7 +423,7 @@ void Feature2D::limitKeypoints(const std::vector<cv::KeyPoint> & keypoints, std:
 		inliers.resize(keypoints.size(), false);
 		if(ssc)
 		{
-			ULOGGER_DEBUG("too many words (%d), removing words with SSC", keypoints.size());
+			ULOGGER_DEBUG("too many words (%d), removing words with SSC", (int)keypoints.size());
 
 			// Sorting keypoints by deacreasing order of strength
 			std::vector<float> responseVector;
@@ -446,7 +450,7 @@ void Feature2D::limitKeypoints(const std::vector<cv::KeyPoint> & keypoints, std:
 		}
 		else
 		{
-			ULOGGER_DEBUG("too much words (%d), removing words with the hessian threshold", keypoints.size());
+			ULOGGER_DEBUG("too much words (%d), removing words with the hessian threshold", (int)keypoints.size());
 			// Remove words under the new hessian threshold
 
 			// Sort words by hessian
@@ -466,7 +470,7 @@ void Feature2D::limitKeypoints(const std::vector<cv::KeyPoint> & keypoints, std:
 				minimumHessian = iter->first;
 			}
 		}
-		ULOGGER_DEBUG("%d keypoints removed, (kept %d), minimum response=%f", removed, keypoints.size()-removed, minimumHessian);
+		ULOGGER_DEBUG("%d keypoints removed, (kept %d), minimum response=%f", removed, (int)(keypoints.size()-removed), minimumHessian);
 		ULOGGER_DEBUG("filter keypoints time = %f s", timer.ticks());
 	}
 	else
@@ -614,6 +618,72 @@ Feature2D * Feature2D::create(const ParametersMap & parameters)
 	Parameters::parse(parameters, Parameters::kKpDetectorStrategy(), type);
 	return create((Feature2D::Type)type, parameters);
 }
+
+bool Feature2D::isAvailable(Feature2D::Type type)
+{
+	// kFeatureUndef is a sentinel ("strategy not specified"); create() falls
+	// through to a default backend, so the type isn't really "available" as
+	// requested.
+	if(type == kFeatureUndef)
+	{
+		return false;
+	}
+
+	// SURF / SIFT / SURF-FREAK / SURF-DAISY require either OpenCV < 3.4.11
+	// (built-in) OR the xfeatures2d module + RTABMAP_NONFREE for OpenCV >= 3.4.11.
+#if CV_MAJOR_VERSION < 3 || (CV_MAJOR_VERSION == 4 && CV_MINOR_VERSION <= 3) || (CV_MAJOR_VERSION == 3 && (CV_MINOR_VERSION < 4 || (CV_MINOR_VERSION==4 && CV_SUBMINOR_VERSION<11)))
+  #ifndef RTABMAP_NONFREE
+	if(type == kFeatureSurf || type == kFeatureSift || type == kFeatureSurfFreak || type == kFeatureSurfDaisy)
+	{
+		return false;
+	}
+  #endif
+#else
+  #ifndef RTABMAP_NONFREE
+	if(type == kFeatureSurf || type == kFeatureSurfFreak || type == kFeatureSurfDaisy)
+	{
+		return false;
+	}
+  #endif
+#endif
+
+#if !defined(HAVE_OPENCV_XFEATURES2D) && CV_MAJOR_VERSION >= 3
+	if(type == kFeatureFastBrief ||
+	   type == kFeatureFastFreak ||
+	   type == kFeatureGfttBrief ||
+	   type == kFeatureGfttFreak ||
+	   type == kFeatureSurfFreak ||
+	   type == kFeatureGfttDaisy ||
+	   type == kFeatureSurfDaisy)
+	{
+		return false;
+	}
+#elif CV_MAJOR_VERSION < 3
+	if(type == kFeatureKaze ||
+	   type == kFeatureGfttDaisy ||
+	   type == kFeatureSurfDaisy)
+	{
+		return false;
+	}
+#endif
+
+#ifndef RTABMAP_ORB_OCTREE
+	if(type == kFeatureOrbOctree) return false;
+#endif
+#ifndef RTABMAP_TORCH
+	if(type == kFeatureSuperPointTorch) return false;
+#endif
+#if !defined(RTABMAP_TORCH) || !defined(RTABMAP_PYTHON)
+	if(type == kFeatureSuperPointRpautrat) return false;
+#endif
+#ifndef RTABMAP_PYTHON
+	if(type == kFeaturePyDetector) return false;
+#endif
+#ifndef RTABMAP_ONNXRUNTIME
+	if(type == kFeatureOnnxDetector) return false;
+#endif
+	return true;
+}
 Feature2D * Feature2D::create(Feature2D::Type type, const ParametersMap & parameters)
 {
 
@@ -756,6 +826,11 @@ case Feature2D::kFeatureSuperPointRpautrat:
 		feature2D = new PyDetector(parameters);
 		break;
 #endif
+#ifdef RTABMAP_ONNXRUNTIME
+	case Feature2D::kFeatureOnnxDetector:
+		feature2D = new OnnxDetector(parameters);
+		break;
+#endif
 #ifdef RTABMAP_NONFREE
 	default:
 		feature2D = new SURF(parameters);
@@ -783,27 +858,35 @@ std::vector<cv::KeyPoint> Feature2D::generateKeypoints(const cv::Mat & image, co
 		if(maskIn.type()==CV_16UC1 || maskIn.type() == CV_32FC1)
 		{
 			mask = cv::Mat::zeros(maskIn.rows, maskIn.cols, CV_8UC1);
-			for(int i=0; i<(int)mask.total(); ++i)
+			// Locals, as the unsigned char mask writes may alias them (reloaded per pixel otherwise)
+			const bool isInMM = maskIn.type()==CV_16UC1;
+			const unsigned short * depth16U = (const unsigned short *)maskIn.data;
+			const float * depth32F = (const float *)maskIn.data;
+			const float minDepth = _minDepth;
+			const float maxDepth = _maxDepth;
+			unsigned char * maskData = mask.data;
+			const int total = (int)mask.total();
+			for(int i=0; i<total; ++i)
 			{
 				float value = 0.0f;
-				if(maskIn.type()==CV_16UC1)
+				if(isInMM)
 				{
-					if(((unsigned short*)maskIn.data)[i] > 0 &&
-					   ((unsigned short*)maskIn.data)[i] < std::numeric_limits<unsigned short>::max())
+					if(depth16U[i] > 0 &&
+					   depth16U[i] < std::numeric_limits<unsigned short>::max())
 					{
-						value = float(((unsigned short*)maskIn.data)[i])*0.001f;
+						value = float(depth16U[i])*0.001f;
 					}
 				}
 				else
 				{
-					value = ((float*)maskIn.data)[i];
+					value = depth32F[i];
 				}
 
-				if(value>_minDepth &&
-				   (_maxDepth == 0.0f || value <= _maxDepth) &&
+				if(value>minDepth &&
+				   (maxDepth == 0.0f || value <= maxDepth) &&
 				   uIsFinite(value))
 				{
-					((unsigned char*)mask.data)[i] = 255; // ORB uses 255 to handle pyramids
+					maskData[i] = 255; // ORB uses 255 to handle pyramids
 				}
 			}
 		}
@@ -839,7 +922,10 @@ std::vector<cv::KeyPoint> Feature2D::generateKeypoints(const cv::Mat & image, co
 			cv::Rect roi(globalRoi.x + j*colSize, globalRoi.y + i*rowSize, colSize, rowSize);
 			std::vector<cv::KeyPoint> subKeypoints;
 			subKeypoints = this->generateKeypointsImpl(image, roi, mask);
-			if (this->getType() != Feature2D::Type::kFeaturePyDetector && this->getType() != Feature2D::Type::kFeatureSuperPointRpautrat)
+			// These detectors limit the keypoints themselves, keeping their descriptors in sync.
+			if (this->getType() != Feature2D::Type::kFeaturePyDetector &&
+				this->getType() != Feature2D::Type::kFeatureSuperPointRpautrat &&
+				this->getType() != Feature2D::Type::kFeatureOnnxDetector)
 			{
 				limitKeypoints(subKeypoints, maxFeatures, roi.size(), this->getSSC());
 			}
@@ -856,7 +942,7 @@ std::vector<cv::KeyPoint> Feature2D::generateKeypoints(const cv::Mat & image, co
 		}
 	}
 	UDEBUG("Keypoints extraction time = %f s, keypoints extracted = %d (grid=%dx%d, mask empty=%d)",
-			timer.ticks(), keypoints.size(), gridCols_, gridRows_,  mask.empty()?1:0);
+			timer.ticks(), (int)keypoints.size(), gridCols_, gridRows_,  mask.empty()?1:0);
 
 	if(keypoints.size() && _subPixWinSize > 0 && _subPixIterations > 0)
 	{
@@ -865,7 +951,7 @@ std::vector<cv::KeyPoint> Feature2D::generateKeypoints(const cv::Mat & image, co
 		cv::cornerSubPix( image, corners,
 				cv::Size( _subPixWinSize, _subPixWinSize ),
 				cv::Size( -1, -1 ),
-				cv::TermCriteria( CV_TERMCRIT_ITER | CV_TERMCRIT_EPS, _subPixIterations, _subPixEps ) );
+				cv::TermCriteria( cv::TermCriteria::MAX_ITER | cv::TermCriteria::EPS, _subPixIterations, _subPixEps ) );
 
 		for(unsigned int i=0;i<corners.size(); ++i)
 		{
@@ -887,8 +973,17 @@ cv::Mat Feature2D::generateDescriptors(
 		UASSERT(!image.empty());
 		UASSERT(image.type() == CV_8UC1);
 		descriptors = generateDescriptorsImpl(image, keypoints);
-		UASSERT_MSG(descriptors.rows == (int)keypoints.size(), uFormat("descriptors=%d, keypoints=%d", descriptors.rows, (int)keypoints.size()).c_str());
-		UDEBUG("Descriptors extracted = %d, remaining kpts=%d", descriptors.rows, (int)keypoints.size());
+		if(descriptors.rows != (int)keypoints.size())
+		{
+			UWARN("Descriptor extraction returned %d rows for %d keypoints — "
+					"clearing keypoints to keep them in sync.",
+					descriptors.rows, (int)keypoints.size());
+			keypoints.clear();
+			descriptors = cv::Mat();
+		}
+		else {
+			UDEBUG("Descriptors extracted = %d, remaining kpts=%d", descriptors.rows, (int)keypoints.size());
+		}
 	}
 	return descriptors;
 }
@@ -1139,13 +1234,13 @@ void SURF::parseParameters(const ParametersMap & parameters)
 
 #ifdef RTABMAP_NONFREE
 #if CV_MAJOR_VERSION < 3
-	if(gpuVersion_ && cv::gpu::getCudaEnabledDeviceCount() == 0)
+	if(gpuVersion_ && cv::gpu::getCudaEnabledDeviceCount() <= 0)
 	{
 		UWARN("GPU version of SURF not available! Using CPU version instead...");
 		gpuVersion_ = false;
 	}
 #else
-	if(gpuVersion_ && cv::cuda::getCudaEnabledDeviceCount() == 0)
+	if(gpuVersion_ && cv::cuda::getCudaEnabledDeviceCount() <= 0)
 	{
 		UWARN("GPU version of SURF not available! Using CPU version instead...");
 		gpuVersion_ = false;
@@ -1165,6 +1260,19 @@ void SURF::parseParameters(const ParametersMap & parameters)
 	}
 #else
 	UWARN("RTAB-Map is not built with OpenCV nonfree module so SURF cannot be used!");
+#endif
+}
+
+bool SURF::isGpuAvailable() const
+{
+#ifdef RTABMAP_NONFREE
+#if CV_MAJOR_VERSION < 3
+	return cv::gpu::getCudaEnabledDeviceCount() > 0;
+#else
+	return cv::cuda::getCudaEnabledDeviceCount() > 0;
+#endif
+#else
+	return false;
 #endif
 }
 
@@ -1332,6 +1440,15 @@ void SIFT::parseParameters(const ParametersMap & parameters)
 
 }
 
+bool SIFT::isGpuAvailable() const
+{
+#ifdef RTABMAP_CUDASIFT
+	return cv::cuda::getCudaEnabledDeviceCount() > 0;
+#else
+	return false;
+#endif
+}
+
 std::vector<cv::KeyPoint> SIFT::generateKeypointsImpl(const cv::Mat & image, const cv::Rect & roi, const cv::Mat & mask)
 {
 	UASSERT(!image.empty() && image.channels() == 1 && image.depth() == CV_8U);
@@ -1436,7 +1553,7 @@ std::vector<cv::KeyPoint> SIFT::generateKeypointsImpl(const cv::Mat & image, con
 			}
 			if(k < keypoints.size())
 			{
-				UDEBUG("keypoints extracted = %d, valid=%d", keypoints.size(), k);
+				UDEBUG("keypoints extracted = %d, valid=%d", (int)keypoints.size(), (int)k);
 				keypoints.resize(k);
 				cudaSiftDescriptors_.resize(k);
 			}
@@ -1556,7 +1673,7 @@ void ORB::parseParameters(const ParametersMap & parameters)
 
 #if CV_MAJOR_VERSION < 3
 #ifdef HAVE_OPENCV_GPU
-	if(gpu_ && cv::gpu::getCudaEnabledDeviceCount() == 0)
+	if(gpu_ && cv::gpu::getCudaEnabledDeviceCount() <= 0)
 	{
 		UWARN("GPU version of ORB not available! Using CPU version instead...");
 		gpu_ = false;
@@ -1576,7 +1693,7 @@ void ORB::parseParameters(const ParametersMap & parameters)
 		gpu_ = false;
 	}
 #endif
-	if(gpu_ && cv::cuda::getCudaEnabledDeviceCount() == 0)
+	if(gpu_ && cv::cuda::getCudaEnabledDeviceCount() <= 0)
 	{
 		UWARN("GPU version of ORB not available (no GPU found)! Using CPU version instead...");
 		gpu_ = false;
@@ -1607,6 +1724,15 @@ void ORB::parseParameters(const ParametersMap & parameters)
 		_orb = CV_ORB::create(this->getMaxFeatures(), scaleFactor_, nLevels_, edgeThreshold_, firstLevel_, WTA_K_, scoreType_, patchSize_, fastThreshold_);
 #endif
 	}
+}
+
+bool ORB::isGpuAvailable() const
+{
+#ifdef HAVE_OPENCV_CUDAFEATURES2D
+	return cv::cuda::getCudaEnabledDeviceCount() > 0;
+#else
+	return false;
+#endif
 }
 
 std::vector<cv::KeyPoint> ORB::generateKeypointsImpl(const cv::Mat & image, const cv::Rect & roi, const cv::Mat & mask)
@@ -1803,7 +1929,7 @@ void FAST::parseParameters(const ParametersMap & parameters)
 
 #if CV_MAJOR_VERSION < 3
 #ifdef HAVE_OPENCV_GPU
-	if(gpu_ && cv::gpu::getCudaEnabledDeviceCount() == 0)
+	if(gpu_ && cv::gpu::getCudaEnabledDeviceCount() <= 0)
 	{
 		UWARN("GPU version of FAST not available! Using CPU version instead...");
 		gpu_ = false;
@@ -1817,7 +1943,7 @@ void FAST::parseParameters(const ParametersMap & parameters)
 #endif
 #else
 #ifdef HAVE_OPENCV_CUDAFEATURES2D
-	if(gpu_ && cv::cuda::getCudaEnabledDeviceCount() == 0)
+	if(gpu_ && cv::cuda::getCudaEnabledDeviceCount() <= 0)
 	{
 		UWARN("GPU version of FAST not available! Using CPU version instead...");
 		gpu_ = false;
@@ -1871,6 +1997,12 @@ void FAST::parseParameters(const ParametersMap & parameters)
 		_fast = CV_FAST::create(threshold_, nonmaxSuppression_);
 #endif
 	}
+}
+
+bool FAST::isGpuAvailable() const
+{
+	// Not implemented
+	return false;
 }
 
 std::vector<cv::KeyPoint> FAST::generateKeypointsImpl(const cv::Mat & image, const cv::Rect & roi, const cv::Mat & mask)
@@ -2106,7 +2238,7 @@ void GFTT::parseParameters(const ParametersMap & parameters)
 #endif
 
 #ifdef HAVE_OPENCV_CUDAIMGPROC
-	if(_gpu && cv::cuda::getCudaEnabledDeviceCount() == 0)
+	if(_gpu && cv::cuda::getCudaEnabledDeviceCount() <= 0)
 	{
 		UWARN("GPU version of GFTT not available! Using CPU version instead...");
 		_gpu = false;
@@ -2134,6 +2266,15 @@ void GFTT::parseParameters(const ParametersMap & parameters)
 		_gftt = CV_GFTT::create(this->getMaxFeatures(), _qualityLevel, _minDistance, _blockSize, _useHarrisDetector ,_k);
 #endif
 	}
+}
+
+bool GFTT::isGpuAvailable() const
+{
+#ifdef HAVE_OPENCV_CUDAIMGPROC
+	return cv::cuda::getCudaEnabledDeviceCount() > 0;
+#else
+	return false;
+#endif
 }
 
 std::vector<cv::KeyPoint> GFTT::generateKeypointsImpl(const cv::Mat & image, const cv::Rect & roi, const cv::Mat & mask)
@@ -2164,7 +2305,7 @@ std::vector<cv::KeyPoint> GFTT::generateKeypointsImpl(const cv::Mat & image, con
 	{
 		_gftt->detect(imgRoi, keypoints, maskRoi); // Opencv keypoints
 	}
-	
+
 	return keypoints;
 }
 
@@ -2368,8 +2509,13 @@ void BRISK::parseParameters(const ParametersMap & parameters)
 	Parameters::parse(parameters, Parameters::kBRISKThresh(), thresh_);
 	Parameters::parse(parameters, Parameters::kBRISKOctaves(), octaves_);
 	Parameters::parse(parameters, Parameters::kBRISKPatternScale(), patternScale_);
-
-#if CV_MAJOR_VERSION < 3
+#if CV_MAJOR_VERSION > 4
+#ifdef HAVE_OPENCV_XFEATURES2D
+	brisk_ = CV_BRISK::create(thresh_, octaves_, patternScale_);
+#else
+	UWARN("RTAB-Map is not built with OpenCV xfeatures2d module so BRISK cannot be used!");
+#endif
+#elif CV_MAJOR_VERSION < 3
 	brisk_ = cv::Ptr<CV_BRISK>(new CV_BRISK(thresh_, octaves_, patternScale_));
 #else
 	brisk_ = CV_BRISK::create(thresh_, octaves_, patternScale_);
@@ -2380,6 +2526,7 @@ std::vector<cv::KeyPoint> BRISK::generateKeypointsImpl(const cv::Mat & image, co
 {
 	UASSERT(!image.empty() && image.channels() == 1 && image.depth() == CV_8U);
 	std::vector<cv::KeyPoint> keypoints;
+#if CV_MAJOR_VERSION < 5 || (CV_MAJOR_VERSION > 4 && defined(HAVE_OPENCV_XFEATURES2D))
 	cv::Mat imgRoi(image, roi);
 	cv::Mat maskRoi;
 	if(!mask.empty())
@@ -2387,6 +2534,9 @@ std::vector<cv::KeyPoint> BRISK::generateKeypointsImpl(const cv::Mat & image, co
 		maskRoi = cv::Mat(mask, roi);
 	}
 	brisk_->detect(imgRoi, keypoints, maskRoi); // Opencv keypoints
+#else
+	UWARN("RTAB-Map is not built with BRISK feature support!");
+#endif
 	return keypoints;
 }
 
@@ -2394,7 +2544,11 @@ cv::Mat BRISK::generateDescriptorsImpl(const cv::Mat & image, std::vector<cv::Ke
 {
 	UASSERT(!image.empty() && image.channels() == 1 && image.depth() == CV_8U);
 	cv::Mat descriptors;
+#if CV_MAJOR_VERSION < 5 || (CV_MAJOR_VERSION > 4 && defined(HAVE_OPENCV_XFEATURES2D))
 	brisk_->compute(image, keypoints, descriptors);
+#else
+	UWARN("RTAB-Map is not built with BRISK feature support!");
+#endif
 	return descriptors;
 }
 
@@ -2427,10 +2581,16 @@ void KAZE::parseParameters(const ParametersMap & parameters)
 	Parameters::parse(parameters, Parameters::kKAZENOctaveLayers(), nOctaveLayers_);
 	Parameters::parse(parameters, Parameters::kKAZEDiffusivity(), diffusivity_);
 
-#if CV_MAJOR_VERSION > 3
-	kaze_ = cv::KAZE::create(extended_, upright_, threshold_, nOctaves_, nOctaveLayers_, (cv::KAZE::DiffusivityType)diffusivity_);
+#if CV_MAJOR_VERSION > 4
+#ifdef HAVE_OPENCV_XFEATURES2D
+	kaze_ = CV_KAZE::create(extended_, upright_, threshold_, nOctaves_, nOctaveLayers_, (CV_KAZE::DiffusivityType)diffusivity_);
+#else
+	UWARN("RTAB-Map is not built with OpenCV xfeatures2d module so KAZE cannot be used!");
+#endif
+#elif CV_MAJOR_VERSION > 3
+	kaze_ = CV_KAZE::create(extended_, upright_, threshold_, nOctaves_, nOctaveLayers_, (CV_KAZE::DiffusivityType)diffusivity_);
 #elif CV_MAJOR_VERSION > 2
-	kaze_ = cv::KAZE::create(extended_, upright_, threshold_, nOctaves_, nOctaveLayers_, diffusivity_);
+	kaze_ = CV_KAZE::create(extended_, upright_, threshold_, nOctaves_, nOctaveLayers_, diffusivity_);
 #else
 	UWARN("RTAB-Map is not built with OpenCV3 so Kaze feature cannot be used!");
 #endif
@@ -2440,7 +2600,7 @@ std::vector<cv::KeyPoint> KAZE::generateKeypointsImpl(const cv::Mat & image, con
 {
 	UASSERT(!image.empty() && image.channels() == 1 && image.depth() == CV_8U);
 	std::vector<cv::KeyPoint> keypoints;
-#if CV_MAJOR_VERSION > 2
+#if (CV_MAJOR_VERSION > 2 && CV_MAJOR_VERSION < 5) || (CV_MAJOR_VERSION > 4 && defined(HAVE_OPENCV_XFEATURES2D))
 	cv::Mat imgRoi(image, roi);
 	cv::Mat maskRoi;
 	if (!mask.empty())
@@ -2449,7 +2609,7 @@ std::vector<cv::KeyPoint> KAZE::generateKeypointsImpl(const cv::Mat & image, con
 	}
 	kaze_->detect(imgRoi, keypoints, maskRoi); // Opencv keypoints
 #else
-	UWARN("RTAB-Map is not built with OpenCV3 so Kaze feature cannot be used!");
+	UWARN("RTAB-Map is not built with Kaze feature support!");
 #endif
 	return keypoints;
 }
@@ -2458,10 +2618,10 @@ cv::Mat KAZE::generateDescriptorsImpl(const cv::Mat & image, std::vector<cv::Key
 {
 	UASSERT(!image.empty() && image.channels() == 1 && image.depth() == CV_8U);
 	cv::Mat descriptors;
-#if CV_MAJOR_VERSION > 2
+#if (CV_MAJOR_VERSION > 2 && CV_MAJOR_VERSION < 5) || (CV_MAJOR_VERSION > 4 && defined(HAVE_OPENCV_XFEATURES2D))
 	kaze_->compute(image, keypoints, descriptors);
 #else
-	UWARN("RTAB-Map is not built with OpenCV3 so Kaze feature cannot be used!");
+	UWARN("RTAB-Map is not built with Kaze feature support!");
 #endif
 	return descriptors;
 }
@@ -2573,6 +2733,15 @@ SuperPointTorch::~SuperPointTorch()
 {
 }
 
+bool SuperPointTorch::isGpuAvailable() const
+{
+#ifdef RTABMAP_TORCH
+	return torch::cuda::is_available();
+#else
+	return false;
+#endif
+}
+
 void SuperPointTorch::parseParameters(const ParametersMap & parameters)
 {
 	Feature2D::parseParameters(parameters);
@@ -2607,7 +2776,7 @@ std::vector<cv::KeyPoint> SuperPointTorch::generateKeypointsImpl(const cv::Mat &
 {
 #ifdef RTABMAP_TORCH
 	UASSERT(!image.empty() && image.channels() == 1 && image.depth() == CV_8U);
-	if(roi.x!=0 || roi.y !=0)
+	if(roi.x!=0 || roi.y !=0 || roi.width!=image.cols || roi.height!=image.rows)
 	{
 		UERROR("SuperPoint: Not supporting ROI (%d,%d,%d,%d). Make sure %s, %s, %s, %s, %s, %s are all set to default values.",
 				roi.x, roi.y, roi.width, roi.height,
@@ -2630,7 +2799,31 @@ cv::Mat SuperPointTorch::generateDescriptorsImpl(const cv::Mat & image, std::vec
 {
 #ifdef RTABMAP_TORCH
 	UASSERT(!image.empty() && image.channels() == 1 && image.depth() == CV_8U);
-	return superPoint_->compute(keypoints);
+	cv::Mat descriptors;
+	if(!keypoints.empty())
+	{
+		descriptors = superPoint_->compute(keypoints);
+		if(descriptors.empty())
+		{
+			// superpoint may have been reset between keypoint detection and now,
+			// re-detect features to re-inialize the descriptors matrix, then
+			// re-extract descriptors with original keypoints.
+			UWARN("Re-initializing superpoint on that image to extract descriptors");
+			if(!superPoint_->detect(image).empty())
+			{
+				descriptors = superPoint_->compute(keypoints);
+				if(descriptors.rows == (int)keypoints.size())
+				{
+					UWARN("Sucessfully re-initialized superpoint, returning %d descriptors.", descriptors.rows);
+				}
+			}
+			else
+			{
+				UWARN("Failed to re-initialize superpoint on that image, returning empty descriptors.");
+			}
+		}
+	}
+	return descriptors;
 #else
 	UWARN("RTAB-Map is not built with Torch support so SuperPoint Torch feature cannot be used!");
 	return cv::Mat();
@@ -2650,11 +2843,26 @@ SuperPointRpautrat::SuperPointRpautrat(const ParametersMap & parameters) :
 		minDistance_(Parameters::defaultSuperPointRpautratNMSRadius()),
 		cuda_(Parameters::defaultSuperPointRpautratCuda())
 {
+#if defined(RTABMAP_TORCH) && defined(RTABMAP_PYTHON)
+	// The model is traced through the embedded python interpreter on the first
+	// detection: make sure it is initialized (and on the main thread, where it
+	// must be) rather than relying on a PyDetector/PyMatcher created before.
+	PythonInterface::instance("SuperPointRpautrat");
+#endif
 	parseParameters(parameters);
 }
 
 SuperPointRpautrat::~SuperPointRpautrat()
 {
+}
+
+bool SuperPointRpautrat::isGpuAvailable() const
+{
+#if defined(RTABMAP_TORCH) && defined(RTABMAP_PYTHON)
+	return torch::cuda::is_available();
+#else
+	return false;
+#endif
 }
 
 void SuperPointRpautrat::parseParameters(const ParametersMap & parameters)
@@ -2709,7 +2917,7 @@ std::vector<cv::KeyPoint> SuperPointRpautrat::generateKeypointsImpl(const cv::Ma
 {
 #if defined(RTABMAP_TORCH) && defined(RTABMAP_PYTHON)
 	UASSERT(!image.empty() && image.channels() == 1 && image.depth() == CV_8U);
-	if(roi.x!=0 || roi.y !=0)
+	if(roi.x!=0 || roi.y !=0 || roi.width!=image.cols || roi.height!=image.rows)
 	{
 		UERROR("SuperPoint Rpautrat: Not supporting ROI (%d,%d,%d,%d). Make sure %s, %s, %s, %s, %s, %s are all set to default values.",
 				roi.x, roi.y, roi.width, roi.height,
@@ -2732,7 +2940,31 @@ cv::Mat SuperPointRpautrat::generateDescriptorsImpl(const cv::Mat & image, std::
 {
 #if defined(RTABMAP_TORCH) && defined(RTABMAP_PYTHON)
 	UASSERT(!image.empty() && image.channels() == 1 && image.depth() == CV_8U);
-	return superPoint_->compute(keypoints);
+	cv::Mat descriptors;
+	if(!keypoints.empty())
+	{
+		descriptors = superPoint_->compute(keypoints);
+		if(descriptors.empty())
+		{
+			// superpoint may have been reset between keypoint detection and now,
+			// re-detect features to re-inialize the descriptors matrix, then
+			// re-extract descriptors with original keypoints.
+			UWARN("Re-initializing superpoint on that image to extract descriptors");
+			if(!superPoint_->detect(image).empty())
+			{
+				descriptors = superPoint_->compute(keypoints);
+				if(descriptors.rows == (int)keypoints.size())
+				{
+					UWARN("Sucessfully re-initialized superpoint, returning %d descriptors.", descriptors.rows);
+				}
+			}
+			else
+			{
+				UWARN("Failed to re-initialize superpoint on that image, returning empty descriptors.");
+			}
+		}
+	}
+	return descriptors;
 #else
 	UWARN("RTAB-Map is not built with Torch support so SuperPoint Rpautrat feature cannot be used!");
 	return cv::Mat();

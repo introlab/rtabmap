@@ -1,6 +1,7 @@
 
 SET(SRC_FILES
     Rtabmap.cpp
+    LoopClosureLocalSearch.cpp
     RtabmapThread.cpp
     
     Statistics.cpp
@@ -41,12 +42,16 @@ SET(SRC_FILES
     camera/CameraMyntEye.cpp
     camera/CameraDepthAI.cpp
 	camera/CameraSeerSense.cpp
+	camera/CameraEinstar.cpp
 	camera/CameraOrbbecSDK.cpp
     
     EpipolarGeometry.cpp
     VisualWord.cpp
     VWDictionary.cpp
     BayesFilter.cpp
+    bayes/PredictionModel.cpp
+    bayes/DensePrediction.cpp
+    bayes/SparsePrediction.cpp
     Parameters.cpp
     Signature.cpp
     Features2d.cpp
@@ -85,6 +90,7 @@ SET(SRC_FILES
     RegistrationVis.cpp
     
     Odometry.cpp
+    ImuMotionPredictor.cpp
     OdometryThread.cpp
 	OdometryInfo.cpp
     odometry/OdometryF2M.cpp
@@ -115,6 +121,7 @@ SET(SRC_FILES
     StereoCameraModel.cpp
     stereo/StereoBM.cpp
     stereo/StereoSGBM.cpp
+    stereo/stereoRectifyFisheye.cpp
     
     GlobalMap.cpp
     LocalGridMaker.cpp
@@ -131,7 +138,7 @@ SET(SRC_FILES
     rtflann/ext/lz4.c
     rtflann/ext/lz4hc.c
     FlannIndex.cpp
-    
+
     #clams stuff
     clams/discrete_depth_distortion_model_helpers.cpp
     clams/discrete_depth_distortion_model.cpp
@@ -187,25 +194,14 @@ SET(PUBLIC_LIBRARIES
 	${PCL_LIBRARIES}
 )
 
-IF(SQLite3_FOUND)
-    SET(INCLUDE_DIRS
-		${INCLUDE_DIRS}
-		${SQLite3_INCLUDE_DIRS}
-	)
-	SET(LIBRARIES
-		${LIBRARIES}
-		${SQLite3_LIBRARIES}
-	)
-ELSE()
-	SET(SRC_FILES
-		${SRC_FILES}
-		sqlite3/sqlite3.c
-	)
-	 SET(INCLUDE_DIRS
-	    ${CMAKE_CURRENT_SOURCE_DIR}/sqlite3
-		${INCLUDE_DIRS}
-	)
-ENDIF()
+SET(INCLUDE_DIRS
+	${INCLUDE_DIRS}
+	${SQLite3_INCLUDE_DIRS}
+)
+SET(LIBRARIES
+	${LIBRARIES}
+	${SQLite3_LIBRARIES}
+)
 
 IF(TORCH_FOUND)
 	SET(LIBRARIES
@@ -257,6 +253,23 @@ IF(WITH_PYTHON AND Python3_FOUND)
 	)
 ENDIF(WITH_PYTHON AND Python3_FOUND)
 
+IF(ONNXRuntime_FOUND)
+	SET(LIBRARIES
+		${LIBRARIES}
+		${ONNXRuntime_LIBRARIES}
+	)
+	SET(SRC_FILES
+		${SRC_FILES}
+		onnx/OnnxSession.cpp
+		onnx/OnnxDetector.cpp
+		onnx/OnnxMatcher.cpp
+		onnx/OnnxDescriptor.cpp
+	)
+	SET(INCLUDE_DIRS
+		${ONNXRuntime_INCLUDE_DIRS}
+		${INCLUDE_DIRS}
+	)
+ENDIF(ONNXRuntime_FOUND)
 
 
 IF(Freenect_FOUND)
@@ -305,6 +318,14 @@ IF(KinectSDK2_FOUND)
 		${KinectSDK2_LIBRARIES}
 	)
 ENDIF(KinectSDK2_FOUND)
+
+IF(einstar_FOUND)
+	SET(LIBRARIES
+		${LIBRARIES}
+		einstar::einstar
+		einstar::depth
+	)
+ENDIF(einstar_FOUND)
 
 IF(k4a_FOUND)
 	SET(PUBLIC_INCLUDE_DIRS
@@ -392,7 +413,6 @@ IF(depthai_FOUND)
 	SET(PUBLIC_LIBRARIES
 		${PUBLIC_LIBRARIES}
 		depthai::core
-		depthai::opencv
 	)
 ENDIF(depthai_FOUND)
 
@@ -547,6 +567,24 @@ IF(opengv_FOUND)
     )
 ENDIF(opengv_FOUND)
 
+IF(RTABMAP_NANOFLANN_FOUND)
+    SET(SRC_FILES
+        ${SRC_FILES}
+        nanoflann/NanoFlannIndex.cpp
+    )
+    IF(RTABMAP_NANOFLANN_VERSION STREQUAL "internal")
+        set_source_files_properties(
+            nanoflann/NanoFlannIndex.cpp
+            PROPERTIES COMPILE_DEFINITIONS RTABMAP_NANOFLANN_INTERNAL)
+    ELSE()
+        # Header-only, used privately: don't require it from the exported targets
+        SET(LIBRARIES
+            ${LIBRARIES}
+            $<BUILD_INTERFACE:nanoflann::nanoflann>
+        )
+    ENDIF()
+ENDIF(RTABMAP_NANOFLANN_FOUND)
+
 IF(PDAL_FOUND)
 	SET(INCLUDE_DIRS
 		${INCLUDE_DIRS}
@@ -686,16 +724,42 @@ IF(grid_map_core_FOUND)
             ${LIBRARIES}
             grid_map_core::grid_map_core
         )
+        # ${grid_map_core_INCLUDE_DIRS} is only ${EIGEN3_INCLUDE_DIR} on an
+        # ament install; the path to grid_map's own headers lives solely on
+        # the imported target.
+        GET_TARGET_PROPERTY(grid_map_core_PUBLIC_INCLUDE_DIRS
+                            grid_map_core::grid_map_core
+                            INTERFACE_INCLUDE_DIRECTORIES)
     ELSE()
-        SET(INCLUDE_DIRS
-            ${INCLUDE_DIRS}
-            ${grid_map_core_INCLUDE_DIRS}
-        )
+        SET(grid_map_core_PUBLIC_INCLUDE_DIRS ${grid_map_core_INCLUDE_DIRS})
         SET(LIBRARIES
             ${LIBRARIES}
             ${grid_map_core_LIBRARIES}
         )
     ENDIF()
+
+    # grid_map_core links PRIVATE (only global_map/GridMap.cpp includes it),
+    # but its Eigen plugins aren't private: FIND_PACKAGE(grid_map_core) injects
+    # -DEIGEN_FUNCTORS_PLUGIN / -DEIGEN_DENSEBASE_PLUGIN with a directory-scope
+    # ADD_DEFINITIONS, adding members to Eigen::MatrixBase and DenseBase in
+    # every translation unit. grid_map never pairs those with the include
+    # directory holding the headers they name (still true on master), so any
+    # target inheriting them without linking grid_map_core -- corelib/test, for
+    # one -- fails on its first Eigen include.
+    #
+    # Keep the two halves together on the public interface: everything here
+    # reaches Eigen through rtabmap_core, and installed consumers then get an
+    # Eigen matching the one rtabmap_core was built with.
+    SET(PUBLIC_INCLUDE_DIRS
+        ${PUBLIC_INCLUDE_DIRS}
+        ${grid_map_core_PUBLIC_INCLUDE_DIRS}
+    )
+    SET(PUBLIC_DEFINITIONS
+        ${PUBLIC_DEFINITIONS}
+        "EIGEN_FUNCTORS_PLUGIN=\"${EIGEN_FUNCTORS_PLUGIN_PATH}\""
+        "EIGEN_DENSEBASE_PLUGIN=\"${EIGEN_DENSEBASE_PLUGIN_PATH}\""
+    )
+
 	SET(SRC_FILES
     	${SRC_FILES}
 		global_map/GridMap.cpp
@@ -781,16 +845,16 @@ IF(vins_FOUND)
 	)
 ENDIF(vins_FOUND)
 
-IF(ov_msckf_FOUND)
+IF(OpenVINS_FOUND)
     SET(INCLUDE_DIRS
-		${ov_msckf_INCLUDE_DIRS}
+		${OpenVINS_INCLUDE_DIRS}
 		${INCLUDE_DIRS}
 	)
 	SET(LIBRARIES
-		${ov_msckf_LIBRARIES}
+		${OpenVINS_LIBRARIES}
 		${LIBRARIES}
 	)
-ENDIF(ov_msckf_FOUND)
+ENDIF(OpenVINS_FOUND)
 
 IF(ORB_SLAM_FOUND)
     SET(INCLUDE_DIRS
@@ -873,6 +937,14 @@ add_definitions(${PCL_DEFINITIONS})
 
 # Add binary that is built from the source file "main.cpp".
 # The extension is automatically found.
+# rtflann's config.h is generated, as it is upstream, so that the
+# FLANN_KDTREE_MEM_OPT option travels in a header instead of a compile
+# definition: toggling it then recompiles the sources including rtflann rather
+# than every object file of the library (see the header for the details).
+configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/rtflann/config.h.in
+        ${CMAKE_CURRENT_BINARY_DIR}/rtflann/config.h)
+
 ADD_LIBRARY(rtabmap_core ${SRC_FILES} ${RESOURCES_HEADERS})
 ADD_LIBRARY(rtabmap::core ALIAS rtabmap_core)
 
@@ -883,11 +955,66 @@ target_include_directories(rtabmap_core PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR};${CMAKE_CURRENT_SOURCE_DIR}/../include;${CMAKE_CURRENT_BINARY_DIR};${CMAKE_CURRENT_BINARY_DIR}/include>"
   "$<INSTALL_INTERFACE:${INSTALL_INCLUDE_DIR}>")
 
-target_include_directories(rtabmap_core SYSTEM PUBLIC 
+target_include_directories(rtabmap_core SYSTEM PUBLIC
   "$<BUILD_INTERFACE:${PUBLIC_INCLUDE_DIRS};${INCLUDE_DIRS}>"
   "$<INSTALL_INTERFACE:${PUBLIC_INCLUDE_DIRS}>")
-  
-TARGET_LINK_LIBRARIES(rtabmap_core 
+
+IF(WITH_PYTHON AND Python3_FOUND)
+  # NumPy's headers ahead of Python's: the python3-numpy system package puts
+  # its (older) headers under the Python include directory, which the
+  # -isystem of Python3::Python makes the compiler search before the NumPy
+  # FindPython3 found (e.g. the one of a virtual environment). The code is
+  # then built against another NumPy than the one imported at runtime, which
+  # aborts on the ABI check. A plain include directory is searched before the
+  # system ones.
+  target_include_directories(rtabmap_core PRIVATE ${Python3_NumPy_INCLUDE_DIRS})
+ENDIF(WITH_PYTHON AND Python3_FOUND)
+
+# Definitions that change how a dependency's headers compile, so consumers of
+# rtabmap_core's headers have to see them too (see grid_map_core above).
+IF(PUBLIC_DEFINITIONS)
+  target_compile_definitions(rtabmap_core PUBLIC ${PUBLIC_DEFINITIONS})
+ENDIF()
+
+# GCC 12 false positives from PCL/Eigen template instantiations (SSE codepath
+# unaligned-loads 16 bytes from a 3-element Eigen vector). Eigen knows the
+# over-read is safe; GCC 12 doesn't. Fixed in GCC 13. PCL itself doesn't
+# trigger this in its own build because the offending code is in templated
+# headers and only fires in downstream TUs. Same scope/approach as
+# pybind11 PR #5355.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13)
+    target_compile_options(rtabmap_core PRIVATE -Wno-array-bounds -Wno-stringop-overread)
+
+    # GCC 12 -Wuse-after-free false positive on the vendored TORO library's
+    # reference-counted DMatrix destructor: when multiple ~DMatrix<double>()
+    # inline at the same closing brace, GCC's cross-call flow analysis can't
+    # prove the freed and re-read 'shares' pointers belong to different
+    # objects. Scope to the TORO sources only.
+    if(WITH_TORO)
+        set_source_files_properties(
+            optimizer/toro3d/posegraph3.cpp
+            optimizer/toro3d/treeoptimizer3_iteration.cpp
+            optimizer/toro3d/treeoptimizer3.cpp
+            optimizer/toro3d/posegraph2.cpp
+            optimizer/toro3d/treeoptimizer2.cpp
+            PROPERTIES COMPILE_OPTIONS "-Wno-use-after-free")
+    endif()
+
+    # GCC 12 -Wmaybe-uninitialized false positive: Eigen's SSE codepath
+    # _mm_loadu_pd's an uninitialized-by-design Eigen::Matrix<double,3,3>
+    # inside g2o::SBACam. GCC follows the SIMD load through and flags it as
+    # potentially uninitialized; Eigen relies on the caller to assign before
+    # reading. Only OptimizerG2O.cpp instantiates SBACam.
+    if(G2O_FOUND)
+        set_source_files_properties(
+            optimizer/OptimizerG2O.cpp
+            PROPERTIES COMPILE_OPTIONS "-Wno-maybe-uninitialized")
+    endif()
+endif()
+
+TARGET_LINK_LIBRARIES(rtabmap_core
   PUBLIC 
     rtabmap_utilite 
     ${PUBLIC_LIBRARIES}

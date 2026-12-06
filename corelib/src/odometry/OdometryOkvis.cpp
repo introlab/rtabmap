@@ -34,7 +34,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "rtabmap/utilite/UThread.h"
 #include "rtabmap/utilite/UFile.h"
 #include "rtabmap/utilite/UDirectory.h"
-#include <opencv2/imgproc/types_c.h>
 
 #ifdef RTABMAP_OKVIS
 #include <iostream>
@@ -142,7 +141,7 @@ OdometryOkvis::OdometryOkvis(const ParametersMap & parameters) :
 {
 #ifdef RTABMAP_OKVIS
 	Parameters::parse(parameters, Parameters::kOdomOKVISConfigPath(), configFilename_);
-	configFilename_ = uReplaceChar(configFilename_, '~', UDirectory::homeDir());
+	configFilename_ = UDirectory::expandHomeDir(configFilename_);
 	if(configFilename_.empty() || !UFile::exists(configFilename_))
 	{
 		UERROR("OKVIS config file is empty or doesn't exist (%s)!", Parameters::kOdomOKVISConfigPath().c_str());
@@ -292,7 +291,7 @@ Transform OdometryOkvis::computeTransform(
 				}
 				else
 				{
-					okvis::VioParametersReader vio_parameters_reader(uReplaceChar(configFilename_, '~', UDirectory::homeDir()));
+					okvis::VioParametersReader vio_parameters_reader(UDirectory::expandHomeDir(configFilename_));
 					vio_parameters_reader.getParameters(parameters);
 					if(parameters.nCameraSystem.numCameras() > 0)
 					{
@@ -427,7 +426,7 @@ Transform OdometryOkvis::computeTransform(
 				cv::Mat gray;
 				if(images[i].type() == CV_8UC3)
 				{
-					cv::cvtColor(images[i], gray, CV_BGR2GRAY);
+					cv::cvtColor(images[i], gray, cv::COLOR_BGR2GRAY);
 				}
 				else if(images[i].type() == CV_8UC1)
 				{

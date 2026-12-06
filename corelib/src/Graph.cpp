@@ -673,18 +673,11 @@ int32_t lastFrameFromSegmentLength(std::vector<float> &dist,int32_t first_frame,
 }
 
 inline float rotationError(const Transform &pose_error) {
-	float a = pose_error(0,0);
-	float b = pose_error(1,1);
-	float c = pose_error(2,2);
-	float d = 0.5*(a+b+c-1.0);
-	return std::acos(std::max(std::min(d,1.0f),-1.0f));
+	return pose_error.getAngle(Transform::getIdentity());
 }
 
 inline float translationError(const Transform &pose_error) {
-	float dx = pose_error.x();
-	float dy = pose_error.y();
-	float dz = pose_error.z();
-	return sqrt(dx*dx+dy*dy+dz*dz);
+	return pose_error.getNorm();
 }
 
 void calcKittiSequenceErrors (
@@ -694,6 +687,14 @@ void calcKittiSequenceErrors (
 		float & r_err) {
 
 	UASSERT(poses_gt.size() == poses_result.size());
+
+	t_err = 0.0f;
+	r_err = 0.0f;
+
+	if(poses_gt.size() < 2)
+	{
+		return;
+	}
 
 	// error vector
 	std::vector<errors> err;
@@ -720,24 +721,35 @@ void calcKittiSequenceErrors (
 			if (last_frame==-1)
 				continue;
 
+			const Transform & gtFirst = poses_gt[first_frame];
+			const Transform & gtLast = poses_gt[last_frame];
+			const Transform & estFirst = poses_result[first_frame];
+			const Transform & estLast = poses_result[last_frame];
+			UASSERT_MSG(gtFirst.isInvertible() && gtLast.isInvertible() &&
+					estFirst.isInvertible() && estLast.isInvertible(),
+					uFormat("Non-invertible poses at frames %d and %d (segment length %f m)",
+							first_frame, last_frame, len).c_str());
+
 			// compute rotational and translational errors
-			Transform pose_delta_gt     = poses_gt[first_frame].inverse()*poses_gt[last_frame];
-			Transform pose_delta_result = poses_result[first_frame].inverse()*poses_result[last_frame];
-			Transform pose_error        = pose_delta_result.inverse()*pose_delta_gt;
-			float r_err = rotationError(pose_error);
-			float t_err = translationError(pose_error);
+			Transform pose_delta_gt     = gtFirst.inverse()*gtLast;
+			Transform pose_delta_result = estFirst.inverse()*estLast;
+			Transform pose_error = pose_delta_result.inverse()*pose_delta_gt;
+			const float rotErr = rotationError(pose_error);
+			const float transErr = translationError(pose_error);
 
 			// compute speed
 			float num_frames = (float)(last_frame-first_frame+1);
-			float speed = len/(0.1*num_frames);
+			float speed = len/(0.1f*num_frames);
 
 			// write to file
-			err.push_back(errors(first_frame,r_err/len,t_err/len,len,speed));
+			err.push_back(errors(first_frame, rotErr/len, transErr/len, len, speed));
 		}
 	}
 
-	t_err = 0;
-	r_err = 0;
+	if(err.empty())
+	{
+		return;
+	}
 
 	// for all errors do => compute sum of t_err, r_err
 	for (std::vector<errors>::iterator it=err.begin(); it!=err.end(); it++)
@@ -747,11 +759,11 @@ void calcKittiSequenceErrors (
 	}
 
 	// save errors
-	float num = err.size();
+	const float num = float(err.size());
 	t_err /= num;
 	r_err /= num;
 	t_err *= 100.0f;    // Translation error (%)
-	r_err *= 180/CV_PI; // Rotation error (deg/m)
+	r_err *= 180.0f/CV_PI; // Rotation error (deg/m)
 }
 // KITTI evaluation end
 
@@ -937,7 +949,7 @@ Transform calcRMSE (
 MaxGraphErrors computeMaxGraphErrors(
 		const std::map<int, Transform> & poses,
 		const std::multimap<int, Link> & links,
-		bool force3DoF)
+		bool slam2D)
 {
 	MaxGraphErrors maxError;
 
@@ -981,7 +993,7 @@ MaxGraphErrors computeMaxGraphErrors(
 			float linearError = uMax3(
 					fabs(linkT.x() - t.x()),
 					fabs(linkT.y() - t.y()),
-					force3DoF?0:fabs(linkT.z() - t.z()));
+					slam2D?0:fabs(linkT.z() - t.z()));
 			UASSERT(iter->second.transVariance(false)>0.0);
 			float stddevLinear = sqrt(iter->second.transVariance(false));
 			float linearErrorRatio = linearError/stddevLinear;
@@ -997,7 +1009,7 @@ MaxGraphErrors computeMaxGraphErrors(
 				1.0 / static_cast<double>(iter->second.infMatrix().at<double>(5,5)) < 9999.0)
 			{
 				float angularError = 0.0f;
-				if(force3DoF)
+				if(slam2D)
 				{
 					float opt_roll,opt_pitch,opt_yaw;
 					float link_roll,link_pitch,link_yaw;
@@ -1024,6 +1036,85 @@ MaxGraphErrors computeMaxGraphErrors(
 		}
 	}
 	return maxError;
+}
+
+std::string checkMaxGraphErrors(
+		const std::map<int, Transform> & optimizedPoses,
+		const std::multimap<int, Link> & linksOut,
+		float maxErrorRatio,
+		bool robust,
+		bool slam2D,
+		MaxGraphErrors * errorsOut)
+{
+	MaxGraphErrors maxGraphErrors = computeMaxGraphErrors(optimizedPoses, linksOut, slam2D);
+	if(errorsOut)
+	{
+		*errorsOut = maxGraphErrors;
+	}
+	// Linear and angular errors are checked independently: the angular error is
+	// computed for a subset of the links of the linear error (e.g., not for
+	// landmarks without orientation), so the angular link is valid only if the
+	// linear link is valid.
+	std::string rejection;
+	if(maxGraphErrors.linearLink.isValid())
+	{
+		UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
+		if(maxErrorRatio > 0.0f && maxGraphErrors.linearRatio > maxErrorRatio)
+		{
+			rejection = uFormat("graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
+						"\"%s\" is %f.",
+						maxGraphErrors.linear,
+						maxGraphErrors.linearLink.from(),
+						maxGraphErrors.linearLink.to(),
+						maxGraphErrors.linearRatio,
+						sqrt(maxGraphErrors.linearLink.transVariance()),
+						Parameters::kRGBDOptimizeMaxError().c_str(),
+						maxErrorRatio);
+		}
+		else if(maxErrorRatio == 0.0f && maxGraphErrors.linearRatio>100 && !robust)
+		{
+			UERROR("Huge optimization error detected!"
+					"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f m). You may consider "
+					"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
+					maxGraphErrors.linearRatio,
+					maxGraphErrors.linearLink.from(),
+					maxGraphErrors.linearLink.to(),
+					maxGraphErrors.linearLink.type(),
+					maxGraphErrors.linear,
+					sqrt(maxGraphErrors.linearLink.transVariance()),
+					Parameters::kRGBDOptimizeMaxError().c_str());
+		}
+	}
+	if(rejection.empty() && maxGraphErrors.angularLink.isValid())
+	{
+		UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
+		if(maxErrorRatio > 0.0f && maxGraphErrors.angularRatio > maxErrorRatio)
+		{
+			rejection = uFormat("graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
+						"\"%s\" is %f.",
+						maxGraphErrors.angular*180.0f/M_PI,
+						maxGraphErrors.angularLink.from(),
+						maxGraphErrors.angularLink.to(),
+						maxGraphErrors.angularRatio,
+						sqrt(maxGraphErrors.angularLink.rotVariance())*180.0f/M_PI,
+						Parameters::kRGBDOptimizeMaxError().c_str(),
+						maxErrorRatio);
+		}
+		else if(maxErrorRatio == 0.0f && maxGraphErrors.angularRatio>100 && !robust)
+		{
+			UERROR("Huge optimization error detected!"
+					"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f deg, stddev=%f deg). You may consider "
+					"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
+					maxGraphErrors.angularRatio,
+					maxGraphErrors.angularLink.from(),
+					maxGraphErrors.angularLink.to(),
+					maxGraphErrors.angularLink.type(),
+					maxGraphErrors.angular*180.0f/M_PI,
+					sqrt(maxGraphErrors.angularLink.rotVariance())*180.0f/M_PI,
+					Parameters::kRGBDOptimizeMaxError().c_str());
+		}
+	}
+	return rejection;
 }
 
 std::vector<double> getMaxOdomInf(const std::multimap<int, Link> & links)
@@ -1061,7 +1152,7 @@ std::multimap<int, Link>::iterator findLink(
 		bool checkBothWays,
 		Link::Type type)
 {
-	std::multimap<int, Link>::iterator iter = links.find(from);
+	std::multimap<int, Link>::iterator iter = links.lower_bound(from);
 	while(iter != links.end() && iter->first == from)
 	{
 		if(iter->second.to() == to && (type==Link::kUndef || type == iter->second.type()))
@@ -1074,7 +1165,7 @@ std::multimap<int, Link>::iterator findLink(
 	if(checkBothWays)
 	{
 		// let's try to -> from
-		iter = links.find(to);
+		iter = links.lower_bound(to);
 		while(iter != links.end() && iter->first == to)
 		{
 			if(iter->second.to() == from && (type==Link::kUndef || type == iter->second.type()))
@@ -1094,7 +1185,7 @@ std::multimap<int, std::pair<int, Link::Type> >::iterator findLink(
 		bool checkBothWays,
 		Link::Type type)
 {
-	std::multimap<int, std::pair<int, Link::Type> >::iterator iter = links.find(from);
+	std::multimap<int, std::pair<int, Link::Type> >::iterator iter = links.lower_bound(from);
 	while(iter != links.end() && iter->first == from)
 	{
 		if(iter->second.first == to && (type==Link::kUndef || type == iter->second.second))
@@ -1107,7 +1198,7 @@ std::multimap<int, std::pair<int, Link::Type> >::iterator findLink(
 	if(checkBothWays)
 	{
 		// let's try to -> from
-		iter = links.find(to);
+		iter = links.lower_bound(to);
 		while(iter != links.end() && iter->first == to)
 		{
 			if(iter->second.first == from && (type==Link::kUndef || type == iter->second.second))
@@ -1126,7 +1217,7 @@ std::multimap<int, int>::iterator findLink(
 		int to,
 		bool checkBothWays)
 {
-	std::multimap<int, int>::iterator iter = links.find(from);
+	std::multimap<int, int>::iterator iter = links.lower_bound(from);
 	while(iter != links.end() && iter->first == from)
 	{
 		if(iter->second == to)
@@ -1139,7 +1230,7 @@ std::multimap<int, int>::iterator findLink(
 	if(checkBothWays)
 	{
 		// let's try to -> from
-		iter = links.find(to);
+		iter = links.lower_bound(to);
 		while(iter != links.end() && iter->first == to)
 		{
 			if(iter->second == from)
@@ -1158,7 +1249,7 @@ std::multimap<int, Link>::const_iterator findLink(
 		bool checkBothWays,
 		Link::Type type)
 {
-	std::multimap<int, Link>::const_iterator iter = links.find(from);
+	std::multimap<int, Link>::const_iterator iter = links.lower_bound(from);
 	while(iter != links.end() && iter->first == from)
 	{
 		if(iter->second.to() == to && (type==Link::kUndef || type == iter->second.type()))
@@ -1171,7 +1262,7 @@ std::multimap<int, Link>::const_iterator findLink(
 	if(checkBothWays)
 	{
 		// let's try to -> from
-		iter = links.find(to);
+		iter = links.lower_bound(to);
 		while(iter != links.end() && iter->first == to)
 		{
 			if(iter->second.to() == from && (type==Link::kUndef || type == iter->second.type()))
@@ -1191,7 +1282,7 @@ std::multimap<int, std::pair<int, Link::Type> >::const_iterator findLink(
 		bool checkBothWays,
 		Link::Type type)
 {
-	std::multimap<int, std::pair<int, Link::Type> >::const_iterator iter = links.find(from);
+	std::multimap<int, std::pair<int, Link::Type> >::const_iterator iter = links.lower_bound(from);
 	while(iter != links.end() && iter->first == from)
 	{
 		if(iter->second.first == to && (type==Link::kUndef || type == iter->second.second))
@@ -1204,7 +1295,7 @@ std::multimap<int, std::pair<int, Link::Type> >::const_iterator findLink(
 	if(checkBothWays)
 	{
 		// let's try to -> from
-		iter = links.find(to);
+		iter = links.lower_bound(to);
 		while(iter != links.end() && iter->first == to)
 		{
 			if(iter->second.first == from && (type==Link::kUndef || type == iter->second.second))
@@ -1223,7 +1314,7 @@ std::multimap<int, int>::const_iterator findLink(
 		int to,
 		bool checkBothWays)
 {
-	std::multimap<int, int>::const_iterator iter = links.find(from);
+	std::multimap<int, int>::const_iterator iter = links.lower_bound(from);
 	while(iter != links.end() && iter->first == from)
 	{
 		if(iter->second == to)
@@ -1236,7 +1327,7 @@ std::multimap<int, int>::const_iterator findLink(
 	if(checkBothWays)
 	{
 		// let's try to -> from
-		iter = links.find(to);
+		iter = links.lower_bound(to);
 		while(iter != links.end() && iter->first == to)
 		{
 			if(iter->second == from)
@@ -1471,7 +1562,7 @@ std::map<int, Transform> radiusPosesFiltering(
 
 		//pcl::IndicesPtr indicesOut(new std::vector<int>);
 		//indicesOut->insert(indicesOut->end(), indicesKept.begin(), indicesKept.end());
-		UINFO("Cloud filtered In = %d, Out = %d (radius=%f angle=%f keepLatest=%d)", cloud->size(), indicesKept.size(), radius, angle, keepLatest?1:0);
+		UINFO("Cloud filtered In = %d, Out = %d (radius=%f angle=%f keepLatest=%d)", (int)cloud->size(), (int)indicesKept.size(), radius, angle, keepLatest?1:0);
 		//pcl::io::savePCDFile("duplicateIn.pcd", *cloud);
 		//pcl::io::savePCDFile("duplicateOut.pcd", *cloud, *indicesOut);
 
@@ -1599,7 +1690,7 @@ void reduceGraph(
 					posesToHyperNodes.insert(std::make_pair(id, hyperNodeId));
 					hyperNodes.insert(std::make_pair(hyperNodeId, id));
 
-					for(std::multimap<int, Link>::const_iterator jter=bidirectionalLoopClosureLinks.find(id); jter!=bidirectionalLoopClosureLinks.end() && jter->first==id; ++jter)
+					for(std::multimap<int, Link>::const_iterator jter=bidirectionalLoopClosureLinks.lower_bound(id); jter!=bidirectionalLoopClosureLinks.end() && jter->first==id; ++jter)
 					{
 						if(posesToHyperNodes.find(jter->second.to()) == posesToHyperNodes.end() &&
 						   loopClosuresAdded.find(jter->second.to()) == loopClosuresAdded.end())
@@ -1879,6 +1970,7 @@ std::list<std::pair<int, Transform> > computePath(
 						if(mapIter->second == nodeIter->first)
 						{
 							pqmap.erase(mapIter);
+							nodeIter->second.setFromId(currentNode->id());
 							nodeIter->second.setCostSoFar(newCostSoFar);
 							pqmap.insert(std::make_pair(nodeIter->second.totalCost(), nodeIter->first));
 							break;
@@ -1889,6 +1981,39 @@ std::list<std::pair<int, Transform> > computePath(
 		}
 	}
 	return path;
+}
+
+std::map<int, int> computePathDepths(
+			const std::multimap<int, int> & links,
+			int from,
+			int maxDepth)
+{
+	std::map<int, int> pathDepths;
+	pathDepths.insert(std::make_pair(from, 0));
+	std::list<int> frontier;
+	frontier.push_back(from);
+	while(!frontier.empty())
+	{
+		int currentId = frontier.front();
+		frontier.pop_front();
+		int currentDepth = pathDepths.at(currentId);
+		if(maxDepth > 0 && currentDepth >= maxDepth)
+		{
+			continue;
+		}
+		for(std::multimap<int, int>::const_iterator iter = links.find(currentId);
+			iter!=links.end() && iter->first == currentId;
+			++iter)
+		{
+			int nextId = iter->second;
+			if(pathDepths.find(nextId) == pathDepths.end())
+			{
+				pathDepths.insert(std::make_pair(nextId, currentDepth+1));
+				frontier.push_back(nextId);
+			}
+		}
+	}
+	return pathDepths;
 }
 
 // Dijksta
@@ -1969,7 +2094,7 @@ std::list<int> computePath(
 					pq.push(Pair(n.id(), n.totalCost()));
 				}
 			}
-			else if(!useSameCostForAllLinks && updateNewCosts && nodeIter->second.isOpened())
+			else if(updateNewCosts && nodeIter->second.isOpened())
 			{
 				float newCostSoFar = currentNode->costSoFar() + cost;
 				if(nodeIter->second.costSoFar() > newCostSoFar)
@@ -1980,6 +2105,7 @@ std::list<int> computePath(
 						if(mapIter->second == nodeIter->first)
 						{
 							pqmap.erase(mapIter);
+							nodeIter->second.setFromId(currentNode->id());
 							nodeIter->second.setCostSoFar(newCostSoFar);
 							pqmap.insert(std::make_pair(nodeIter->second.totalCost(), nodeIter->first));
 							break;
@@ -2149,6 +2275,7 @@ std::list<std::pair<int, Transform> > computePath(
 							if(mapIter->second == nodeIter->first)
 							{
 								pqmap.erase(mapIter);
+								nodeIter->second.setFromId(currentNode->id());
 								nodeIter->second.setCostSoFar(newCostSoFar);
 								pqmap.insert(std::make_pair(nodeIter->second.totalCost(), nodeIter->first));
 								break;
@@ -2427,8 +2554,18 @@ std::list<std::map<int, Transform> > getPaths(
 			std::map<int, Transform> path;
 			for(std::map<int, Transform>::iterator iter=poses.begin(); iter!=poses.end();)
 			{
-				std::multimap<int, Link>::const_iterator jter = findLink(links, path.rbegin()->first, iter->first);
-				if(path.size() == 0 || (jter != links.end() && (jter->second.type() == Link::kNeighbor || jter->second.type() == Link::kNeighborMerged)))
+				bool addPose = false;
+				if(path.empty())
+				{
+					addPose = true;
+				}
+				else
+				{
+					std::multimap<int, Link>::const_iterator jter = findLink(links, path.rbegin()->first, iter->first);
+					addPose = jter != links.end() &&
+							(jter->second.type() == Link::kNeighbor || jter->second.type() == Link::kNeighborMerged);
+				}
+				if(addPose)
 				{
 					path.insert(*iter);
 					poses.erase(iter++);

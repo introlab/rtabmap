@@ -1,20 +1,28 @@
 /*
-*  utilite is a cross-platform library with
-*  useful utilities for fast and small developing.
-*  Copyright (C) 2010  Mathieu Labbe
-*
-*  utilite is free library: you can redistribute it and/or modify
-*  it under the terms of the GNU Lesser General Public License as published by
-*  the Free Software Foundation, either version 3 of the License, or
-*  (at your option) any later version.
-*
-*  utilite is distributed in the hope that it will be useful,
-*  but WITHOUT ANY WARRANTY; without even the implied warranty of
-*  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-*  GNU Lesser General Public License for more details.
-*
-*  You should have received a copy of the GNU Lesser General Public License
-*  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+Copyright (c) 2010, Mathieu Labbe
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the copyright holders nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include "rtabmap/utilite/ULogger.h"
@@ -139,10 +147,13 @@ protected:
 			fileToClear.close();
 		}
 
+        // Open in binary mode: the log formatter already emits "\r\n" line endings explicitly.
+        // On Windows, text mode ("a") would translate the "\n" of that "\r\n" into "\r\n" again,
+        // producing "\r\r\n" on disk - i.e. an extra blank line between entries.
 #ifdef _MSC_VER
-        fopen_s(&fout_, fileName_.c_str(), "a");
+        fopen_s(&fout_, fileName_.c_str(), "ab");
 #else
-        fout_ = fopen(fileName_.c_str(), "a");
+        fout_ = fopen(fileName_.c_str(), "ab");
 #endif
 
         if(!fout_) {
@@ -254,6 +265,8 @@ std::map<std::string, unsigned long> ULogger::getRegisteredThreads()
 
 void ULogger::reset()
 {
+	UScopeMutex lock(loggerMutex_);
+	flush();
 	ULogger::setType(ULogger::kTypeNoLog);
 	append_ = true;
 	printTime_ = true;
@@ -263,9 +276,11 @@ void ULogger::reset()
 	printWhere_ = true;
 	printWhereFullPath_ = false;
 	printThreadID_ = false;
+	buffered_ = false;
 	limitWhereLength_ = false;
 	level_ = kInfo; // By default, we show all info msgs + upper level (Warning, Error)
 	logFileName_ = ULogger::kDefaultLogFileName;
+	registeredThreads_.clear();
 }
 
 void ULogger::setBuffered(bool buffered)
@@ -296,66 +311,6 @@ void ULogger::_flush()
 	ULogger::getInstance()->_writeStr(bufferedMsgs_.c_str());
 	bufferedMsgs_.clear();
 }
-
-void ULogger::write(const char* msg, ...)
-{
-	loggerMutex_.lock();
-	if(!instance_)
-	{
-		loggerMutex_.unlock();
-		return;
-	}
-
-    std::string endline = "";
-    if(printEndline_) {
-        endline = "\r\n";
-    }
-
-    std::string time = "";
-    if(printTime_)
-    {
-        getTime(time);
-        time.append(" - ");
-    }
-
-
-    if(printTime_)
-    {
-    	if(buffered_)
-    	{
-    		bufferedMsgs_.append(time.c_str());
-    	}
-    	else
-    	{
-    		ULogger::getInstance()->_writeStr(time.c_str());
-    	}
-    }
-
-    va_list args;
-    va_start(args, msg);
-    if(buffered_)
-    {
-    	bufferedMsgs_.append(uFormatv(msg, args));
-    }
-	else
-	{
-		ULogger::getInstance()->_write(msg, args);
-	}
-    va_end(args);
-    if(printEndline_)
-    {
-    	if(buffered_)
-    	{
-    		bufferedMsgs_.append(endline.c_str());
-    	}
-    	else
-    	{
-    		ULogger::getInstance()->_writeStr(endline.c_str());
-    	}
-    }
-    loggerMutex_.unlock();
-
-} 
 
 void ULogger::write(ULogger::Level level,
 		const char * file,

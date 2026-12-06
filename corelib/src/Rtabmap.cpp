@@ -47,6 +47,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "rtabmap/core/Compression.h"
 #include "rtabmap/core/Registration.h"
 #include "rtabmap/core/RegistrationInfo.h"
+#include "LoopClosureLocalSearch.h"
 
 #include <rtabmap/utilite/ULogger.h>
 #include <rtabmap/utilite/UFile.h>
@@ -54,6 +55,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/utilite/UConversion.h>
 #include <rtabmap/utilite/UMath.h>
 #include <rtabmap/utilite/UProcessInfo.h>
+#include <rtabmap/utilite/UMutex.h>
 
 #ifdef RTABMAP_PYTHON
 #include "rtabmap/core/PythonInterface.h"
@@ -72,6 +74,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <stdlib.h>
 #include <set>
+#include <algorithm>
+#include <list>
+#include <memory>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #define LOG_F "LogF.txt"
 #define LOG_I "LogI.txt"
@@ -152,6 +160,7 @@ Rtabmap::Rtabmap() :
 	_loopCovLimited(Parameters::defaultRGBDLoopCovLimited()),
 	_loopGPS(Parameters::defaultRtabmapLoopGPS()),
 	_maxOdomCacheSize(Parameters::defaultRGBDMaxOdomCacheSize()),
+	_landmarkMaxNormalError(Parameters::defaultRGBDLandmarkMaxNormalError()),
 	_localizationSmoothing(Parameters::defaultRGBDLocalizationSmoothing()),
 	_localizationPriorInf(1.0/(Parameters::defaultRGBDLocalizationPriorError()*Parameters::defaultRGBDLocalizationPriorError())),
 	_localizationSecondTryWithoutProximityLinks(Parameters::defaultRGBDLocalizationSecondTryWithoutProximityLinks()),
@@ -174,6 +183,7 @@ Rtabmap::Rtabmap() :
 	_wDir(""),
 	_mapCorrection(Transform::getIdentity()),
 	_lastLocalizationNodeId(0),
+	_localizationApplied(false),
 	_currentSessionHasGPS(false),
 	_lastRejectedLoopClosureIds(0,0),
 	_pathStatus(0),
@@ -181,11 +191,15 @@ Rtabmap::Rtabmap() :
 	_pathGoalIndex(0),
 	_pathTransformToGoal(Transform::getIdentity()),
 	_pathStuckCount(0),
-	_pathStuckDistance(0.0f)
-#ifdef RTABMAP_PYTHON
-	,_python(new PythonInterface())
-#endif
+	_pathStuckDistance(0.0f),
+	_dummyDictionary(false)
 {
+#ifdef RTABMAP_PYTHON
+	// Ensure the embedded Python interpreter is up. The first call here will
+	// assert that it runs on the main thread; callers building Rtabmap on a
+	// worker thread should construct the singleton in main() beforehand.
+	PythonInterface::instance("Rtabmap");
+#endif
 }
 
 Rtabmap::~Rtabmap() {
@@ -303,7 +317,7 @@ void Rtabmap::flushStatisticLogs()
 {
 	if(_foutFloat && _bufferedLogsF.size())
 	{
-		UDEBUG("_bufferedLogsF.size=%d", _bufferedLogsF.size());
+		UDEBUG("_bufferedLogsF.size=%d", (int)_bufferedLogsF.size());
 		for(std::list<std::string>::iterator iter = _bufferedLogsF.begin(); iter!=_bufferedLogsF.end(); ++iter)
 		{
 			fprintf(_foutFloat, "%s", iter->c_str());
@@ -312,7 +326,7 @@ void Rtabmap::flushStatisticLogs()
 	}
 	if(_foutInt && _bufferedLogsI.size())
 	{
-		UDEBUG("_bufferedLogsI.size=%d", _bufferedLogsI.size());
+		UDEBUG("_bufferedLogsI.size=%d", (int)_bufferedLogsI.size());
 		for(std::list<std::string>::iterator iter = _bufferedLogsI.begin(); iter!=_bufferedLogsI.end(); ++iter)
 		{
 			fprintf(_foutInt, "%s", iter->c_str());
@@ -361,15 +375,21 @@ void Rtabmap::init(const ParametersMap & parameters, const std::string & databas
 	if(!_memory)
 	{
 		_memory = new Memory(allParameters);
+		if(_dummyDictionary)
+		{
+			_memory->setDummyDictionary(true);
+		}
 		_memory->init(_databasePath, false, allParameters, true);
 	}
 
 	_optimizedPoses.clear();
+	_previousMapsOptimizedPoses.clear();
 	_constraints.clear();
 	_globalScanMap.clear();
 	_globalScanMapPoses.clear();
 	_odomCachePoses.clear();
 	_odomCacheConstraints.clear();
+	_localizationApplied = false;
 	_nodesToRepublish.clear();
 
 	// Parse all parameters
@@ -379,9 +399,7 @@ void Rtabmap::init(const ParametersMap & parameters, const std::string & databas
 	_optimizedPoses = _memory->loadOptimizedPoses(&lastPose);
 	if(!_memory->isIncremental())
 	{
-		if(_optimizedPoses.empty() &&
-			_memory->getWorkingMem().size()>1 &&
-			_memory->getWorkingMem().lower_bound(1)!=_memory->getWorkingMem().end())
+		if(_optimizedPoses.empty() && _memory->getWorkingMemSize(true) > 0)
 		{
 			cv::Mat cov;
 			this->optimizeCurrentMap(
@@ -398,7 +416,7 @@ void Rtabmap::init(const ParametersMap & parameters, const std::string & databas
 			_lastLocalizationPose = lastPose;
 
 			UINFO("Loaded optimizedPoses=%d firstPose %d=%s lastLocalizationPose=%s",
-					_optimizedPoses.size(),
+					(int)_optimizedPoses.size(),
 					_optimizedPoses.lower_bound(1)->first,
 					_optimizedPoses.lower_bound(1)->second.prettyPrint().c_str(),
 					_lastLocalizationPose.prettyPrint().c_str());
@@ -479,6 +497,7 @@ void Rtabmap::close(bool databaseSaved, const std::string & ouputDatabasePath)
 	_lastLocalizationNodeId = 0;
 	_odomCachePoses.clear();
 	_odomCacheConstraints.clear();
+	_localizationApplied = false;
 	_distanceTravelled = 0.0f;
 	_distanceTravelledSinceLastLocalization = 0.0f;
 	_optimizeFromGraphEndChanged = false;
@@ -534,6 +553,7 @@ void Rtabmap::close(bool databaseSaved, const std::string & ouputDatabasePath)
 		_memory = 0;
 	}
 	_optimizedPoses.clear();
+	_previousMapsOptimizedPoses.clear();
 	_lastLocalizationPose.setNull();
 
 	if(_bayesFilter)
@@ -637,6 +657,7 @@ void Rtabmap::parseParameters(const ParametersMap & parameters)
 	Parameters::parse(parameters, Parameters::kRGBDLoopCovLimited(), _loopCovLimited);
 	Parameters::parse(parameters, Parameters::kRtabmapLoopGPS(), _loopGPS);
 	Parameters::parse(parameters, Parameters::kRGBDMaxOdomCacheSize(), _maxOdomCacheSize);
+	Parameters::parse(parameters, Parameters::kRGBDLandmarkMaxNormalError(), _landmarkMaxNormalError);
 	Parameters::parse(parameters, Parameters::kRGBDLocalizationSmoothing(), _localizationSmoothing);
 	double localizationPriorError = Parameters::defaultRGBDLocalizationPriorError();
 	Parameters::parse(parameters, Parameters::kRGBDLocalizationPriorError(), localizationPriorError);
@@ -746,6 +767,7 @@ void Rtabmap::parseParameters(const ParametersMap & parameters)
 				}
 				_odomCachePoses.clear();
 				_odomCacheConstraints.clear();
+				_localizationApplied = false;
 			}
 
 			// In both cases, we save the latest optimized graph and latest localization pose
@@ -811,7 +833,7 @@ int Rtabmap::getWMSize() const
 {
 	if(_memory)
 	{
-		return (int)_memory->getWorkingMem().size()-1; // remove virtual place
+		return (int)_memory->getWorkingMemSize(false);
 	}
 	return 0;
 }
@@ -897,6 +919,7 @@ void Rtabmap::setInitialPose(const Transform & initialPose)
 			_lastLocalizationNodeId = 0;
 			_odomCachePoses.clear();
 			_odomCacheConstraints.clear();
+			_localizationApplied = false;
 			_mapCorrection.setIdentity();
 			_mapCorrectionBackup.setNull();
 
@@ -923,6 +946,7 @@ int Rtabmap::triggerNewMap()
 		_lastLocalizationNodeId = 0;
 		_odomCachePoses.clear();
 		_odomCacheConstraints.clear();
+		_localizationApplied = false;
 		_distanceTravelled = 0.0f;
 		_distanceTravelledSinceLastLocalization = 0.0f;
 
@@ -938,6 +962,13 @@ int Rtabmap::triggerNewMap()
 		std::map<int, int> reducedIds;
 		mapId = _memory->incrementMapId(&reducedIds);
 		UINFO("New map triggered, new map = %d", mapId);
+		if(_optimizedPoses.lower_bound(1) != _optimizedPoses.end())
+		{
+			// Keep the optimized poses of the map that ends (nodes and landmarks): they
+			// are used as initial guess when links connect it to a new map (see
+			// optimizeGraph()). The maps it already merged are not in the list anymore.
+			_previousMapsOptimizedPoses.push_back(_optimizedPoses);
+		}
 		_optimizedPoses.clear();
 		_constraints.clear();
 		_lastRejectedLoopClosureIds = std::make_pair(0,0);
@@ -1099,6 +1130,7 @@ void Rtabmap::resetMemory()
 	_lastProcessTime = 0.0;
 	_someNodesHaveBeenTransferred = false;
 	_optimizedPoses.clear();
+	_previousMapsOptimizedPoses.clear();
 	_constraints.clear();
 	_mapCorrection.setIdentity();
 	_mapCorrectionBackup.setNull();
@@ -1107,6 +1139,7 @@ void Rtabmap::resetMemory()
 	_lastLocalizationNodeId = 0;
 	_odomCachePoses.clear();
 	_odomCacheConstraints.clear();
+	_localizationApplied = false;
 	_distanceTravelled = 0.0f;
 	_distanceTravelledSinceLastLocalization = 0.0f;
 	_optimizeFromGraphEndChanged = false;
@@ -1253,7 +1286,6 @@ bool Rtabmap::process(
 	std::map<int, float> adjustedLikelihood;
 	std::map<int, float> likelihood;
 	std::map<int, int> weights;
-	std::map<int, float> posterior;
 	std::list<std::pair<int, float> > reactivateHypotheses;
 
 	std::map<int, int> childCount;
@@ -1315,7 +1347,7 @@ bool Rtabmap::process(
 						odomPose.r21(), odomPose.r22(), odomPose.r23(), odomPose.o24(),
 						odomPose.r31(), odomPose.r32(), odomPose.r33(), odomPose.o34());
 				odomPose.normalizeRotation();
-				UASSERT_MSG(odomPose.isInvertible(), uFormat("Odometry pose is not invertible!\n"
+				UASSERT_MSG(odomPose.isInvertible(), uFormat("Odometry pose is not invertible! %s\n"
 						"[%f %f %f %f;\n"
 						" %f %f %f %f;\n"
 						" %f %f %f %f;\n"
@@ -1967,30 +1999,14 @@ bool Rtabmap::process(
 	{
 		// localization mode
 
-		// Count how many localization links are in the constraints
-		int localizationLinks = 0;
-		int previousIdWithLocalizationLink = 0;
-		for(std::multimap<int, Link>::iterator iter=_odomCacheConstraints.begin();
-				iter!=_odomCacheConstraints.end(); ++iter)
+		// The localization is lost when all its links left the odometry cache. A
+		// delayed localization (waiting for a second one) is not applied.
+		if(_localizationApplied && !hasLocalizationLinksInOdomCache())
 		{
-			if(previousIdWithLocalizationLink == iter->first)
-			{
-				// ignore links with node already counted
-				continue;
-			}
-			if(iter->second.type() == Link::kGlobalClosure ||
-			   iter->second.type() == Link::kLocalSpaceClosure ||
-			   iter->second.type() == Link::kLocalTimeClosure ||
-			   iter->second.type() == Link::kUserClosure ||
-			   iter->second.type() == Link::kNeighborMerged ||
-			   iter->second.type() == Link::kLandmark)
-			{
-				++localizationLinks;
-				previousIdWithLocalizationLink = iter->first;
-			}
+			UDEBUG("No localization links remaining in odometry cache, the next localization will be delayed.");
+			_localizationApplied = false;
 		}
-
-		localizationOnPreviousUpdate = localizationLinks > 1; // need two links in case we have delayed localization
+		localizationOnPreviousUpdate = _localizationApplied;
 	}
 
 	// Not a bad signature, not an intermediate node, not a small displacement unless the previous signature didn't have a loop closure, not too fast movement
@@ -1999,7 +2015,7 @@ bool Rtabmap::process(
 		// If the working memory is empty, don't do the detection. It happens when it
 		// is the first time the detector is started (there needs some images to
 		// fill the short-time memory before a signature is added to the working memory).
-		if(_memory->getWorkingMem().size())
+		if(_memory->getWorkingMemSize(true))
 		{
 			//============================================================
 			// Likelihood computation
@@ -2133,7 +2149,7 @@ bool Rtabmap::process(
 			ULOGGER_INFO("getting posterior...");
 
 			// Compute the posterior
-			posterior = _bayesFilter->computePosterior(_memory, likelihood);
+			_bayesFilter->computePosterior(_memory, likelihood);
 			timePosteriorCalculation = timer.ticks();
 			ULOGGER_INFO("timePosteriorCalculation=%fs",timePosteriorCalculation);
 
@@ -2147,17 +2163,20 @@ bool Rtabmap::process(
 			// Select the highest hypothesis
 			//============================================================
 			ULOGGER_INFO("creating hypotheses...");
-			if(posterior.size())
+			const std::vector<int> & posteriorIds = _bayesFilter->getPosteriorIds();
+			const std::vector<float> & posteriorValues = _bayesFilter->getPosteriorValues();
+			if(posteriorIds.size())
 			{
-				for(std::map<int, float>::const_reverse_iterator iter = posterior.rbegin(); iter != posterior.rend(); ++iter)
+				// Highest id first, so the highest id wins on equal probabilities.
+				for(size_t i=posteriorIds.size(); i-- > 0;)
 				{
-					if(iter->first > 0 && iter->second > _highestHypothesis.second)
+					if(posteriorIds[i] > 0 && posteriorValues[i] > _highestHypothesis.second)
 					{
-						_highestHypothesis = *iter;
+						_highestHypothesis = std::make_pair(posteriorIds[i], posteriorValues[i]);
 					}
 				}
 				// With the virtual place, use sum of LC probabilities (1 - virtual place hypothesis).
-				_highestHypothesis.second = 1-posterior.begin()->second;
+				_highestHypothesis.second = 1-posteriorValues[0];
 			}
 			timeHypothesesCreation = timer.ticks();
 			ULOGGER_INFO("Highest hypothesis=%d, value=%f, timeHypothesesCreation=%fs", _highestHypothesis.first, _highestHypothesis.second, timeHypothesesCreation);
@@ -2175,8 +2194,9 @@ bool Rtabmap::process(
 				}
 				if(	(( _memory->isIncremental() && !uContains(_optimizedPoses, _highestHypothesis.first)) || // not linked to previous map of that hypothesis
 					 (!_memory->isIncremental() && !hasLoopClosureConstraints)) && // not yet localized to any previous sessions
-					_memory->getWorkingMem().size()>1 && // should have an old map (beside virtual signature)
+					_memory->getWorkingMemSize(true)>0 && // should have an old map
 					_rgbdSlamMode &&
+					loopThr < 1.0f && // loop closure detection not disabled
 					loopThr > _aggressiveLoopThr)
 				{
 					// use the best hypothesis directly.
@@ -2184,11 +2204,11 @@ bool Rtabmap::process(
 					loopThr = _aggressiveLoopThr;
 				}
 
-				// Loop closure Threshold
-				if(_highestHypothesis.second >= loopThr)
+				// Loop closure Threshold (1 or more: loop closure detection disabled)
+				if(loopThr < 1.0f && _highestHypothesis.second >= loopThr)
 				{
 					rejectedLoopClosure = true;
-					if(posterior.size() <= 2 && loopThr>0.0f)
+					if(_bayesFilter->getPosteriorIds().size() <= 2 && loopThr>0.0f)
 					{
 						// Ignore loop closure if there is only one loop closure hypothesis
 						UDEBUG("rejected hypothesis: single hypothesis");
@@ -2228,7 +2248,7 @@ bool Rtabmap::process(
 				hypothesisRatio = _loopClosureHypothesis.second>0?_highestHypothesis.second/_loopClosureHypothesis.second:0;
 			}
 		} // if(_memory->getWorkingMemSize())
-	}// !isBadSignature
+	} // !isBadSignature
 	else if(!signature->isBadSignature() && signature->getWeight()>=0 && (smallDisplacement || tooFastMovement))
 	{
 		_highestHypothesis = lastHighestHypothesis;
@@ -2260,12 +2280,12 @@ bool Rtabmap::process(
 	if(_maxTimeAllowed != 0 || _maxMemoryAllowed != 0)
 	{
 		// with memory management, we have to immunize some nodes
-		maxLocalLocationsImmunized = _localImmunizationRatio * float(_memory->getWorkingMem().size());
+		maxLocalLocationsImmunized = _localImmunizationRatio * float(_memory->getWorkingMemSize(true));
 	}
 	// no need to do retrieval or immunization of locations if memory management
 	// is disabled and all nodes are in WM.
 	// Also skip memory mangement on intermediate nodes
-	if(!(_memory->allNodesInWM() && maxLocalLocationsImmunized == 0) && signature->getWeight()>=0)
+	if(!((_memory->allNodesInWM() || _maxRetrieved==0) && maxLocalLocationsImmunized==0) && signature->getWeight()>=0)
 	{
 		if(retrievalId > 0)
 		{
@@ -2321,7 +2341,13 @@ bool Rtabmap::process(
 							//immunized locations in the neighborhood from being transferred
 							if(immunizedLocations.insert(iter->first).second)
 							{
-								++immunizedGlobally;
+								// Count only non-intermediate nodes (intermediate nodes are still
+								// immunized but don't consume the immunization budget/statistic).
+								const Signature * sImmunized = _memory->getSignature(iter->first);
+								if(sImmunized == 0 || sImmunized->getWeight() >= 0)
+								{
+									++immunizedGlobally;
+								}
 							}
 
 							//UDEBUG("nt=%d m=%d immunized=1", iter->first, iter->second);
@@ -2391,7 +2417,7 @@ bool Rtabmap::process(
 					"nbDirectNeighborsInDb=%d, "
 					"time=%fs (%fs %fs)",
 					neighborhoodSize,
-					reactivatedIds.size(),
+					(int)reactivatedIds.size(),
 					(int)nbLoadedFromDb,
 					nbDirectNeighborsInDb,
 					timeGetN.ticks(),
@@ -2424,9 +2450,12 @@ bool Rtabmap::process(
 					distanceSoFar += _path[i-1].second.getDistance(_path[i].second);
 				}
 
-				if(_memory->getSignature(_path[i].first) != 0)
+				const Signature * sPath = _memory->getSignature(_path[i].first);
+				if(sPath != 0)
 				{
-					if(immunizedLocations.insert(_path[i].first).second)
+					// Count only non-intermediate nodes (intermediate nodes are still
+					// immunized but don't consume the immunization budget/statistic).
+					if(immunizedLocations.insert(_path[i].first).second && sPath->getWeight() >= 0)
 					{
 						++immunizedLocally;
 					}
@@ -2448,7 +2477,7 @@ bool Rtabmap::process(
 			}
 		}
 
-		if(!(_memory->allNodesInWM() && maxLocalLocationsImmunized == 0))
+		if(!(_memory->allNodesInWM() && maxLocalLocationsImmunized==0))
 		{
 			// immunize the path from the nearest local location to the current location
 			if(immunizedLocally < maxLocalLocationsImmunized &&
@@ -2499,15 +2528,16 @@ bool Rtabmap::process(
 									{
 										UWARN("Could not immunize the whole local path (%d) between "
 											  "%d and %d (max location immunized=%d). You may want "
-											  "to increase RGBD/LocalImmunizationRatio (current=%f (%d of WM=%d)) "
+											  "to increase %s (current=%f (%d of WM=%d)) "
 											  "to be able to immunize longer paths.",
 												(int)path.size(),
 												nearestId,
 												signature->id(),
 												maxLocalLocationsImmunized,
+												Parameters::kRGBDLocalImmunizationRatio().c_str(),
 												_localImmunizationRatio,
 												maxLocalLocationsImmunized,
-												(int)_memory->getWorkingMem().size());
+												(int)_memory->getWorkingMemSize(true));
 									}
 									break;
 								}
@@ -2515,7 +2545,13 @@ bool Rtabmap::process(
 								{
 									if(immunizedLocations.insert(iter->first).second)
 									{
-										++immunizedLocally;
+										// Count only non-intermediate nodes (intermediate nodes are still
+										// immunized but don't consume the immunization budget/statistic).
+										const Signature * sLocal = _memory->getSignature(iter->first);
+										if(sLocal == 0 || sLocal->getWeight() >= 0)
+										{
+											++immunizedLocally;
+										}
 									}
 									//UDEBUG("local node %d on path immunized=1", iter->first);
 								}
@@ -2539,7 +2575,7 @@ bool Rtabmap::process(
 					maxLocalLocationsImmunized,
 					immunizedLocally,
 					_localImmunizationRatio,
-					(int)_memory->getWorkingMem().size());
+					(int)_memory->getWorkingMemSize(true));
 			std::list<int> retrievalLocalIdsIntermediate;
 			for(std::multimap<float, int>::iterator iter=nearNodesByDist.begin();
 				iter!=nearNodesByDist.end() && (retrievalLocalIds.size() < _maxLocalRetrieved || immunizedLocally < maxLocalLocationsImmunized);
@@ -2575,7 +2611,9 @@ bool Rtabmap::process(
 					}
 					if(!_memory->isInSTM(s->id()) && immunizedLocally < maxLocalLocationsImmunized)
 					{
-						if(immunizedLocations.insert(s->id()).second)
+						// Count only non-intermediate nodes (intermediate nodes are still
+						// immunized but don't consume the immunization budget/statistic).
+						if(immunizedLocations.insert(s->id()).second && s->getWeight() >= 0)
 						{
 							++immunizedLocally;
 						}
@@ -2675,6 +2713,10 @@ bool Rtabmap::process(
 	int proximityDetectionsAddedByICPMulti = 0;
 	int proximityDetectionsAddedByICPGlobal = 0;
 	int lastProximitySpaceClosureId = 0;
+	// Transform (new node -> loop closure node) of the global loop closure
+	// attempted, kept for statistics even if it is rejected afterwards (see
+	// setLoopClosureTransform() below). Its map node is the highest hypothesis.
+	Transform globalLoopClosureTransform;
 	int proximitySpacePaths = 0;
 	int localVisualPathsChecked = 0;
 	int localScanPathsChecked = 0;
@@ -2686,7 +2728,7 @@ bool Rtabmap::process(
 	   signature->getWeight() >= 0) // not an intermediate node
 	{
 		if(_startNewMapOnLoopClosure &&
-			_memory->getWorkingMem().size()>=2 && // must have an old map (+1 virtual place)
+			_memory->getWorkingMemSize(true)>0 && // must have an old map
 			_localizationCovariance.empty() && // if we didn't localize yet
 			graph::filterLinks(signature->getLinks(), Link::kSelfRefLink).size() == 0) // alone in new session
 		{
@@ -2721,7 +2763,6 @@ bool Rtabmap::process(
 				std::map<int, Transform> nearestPoses;
 				std::map<int, Transform> optimizedPosesWithOdomCache;
 				std::multimap<int, int> links;
-				std::map<int, Transform> * refPoses = &_optimizedPoses;
 				if(_memory->isIncremental() && _proximityMaxGraphDepth>0)
 				{
 					// get bidirectional links
@@ -2740,7 +2781,6 @@ bool Rtabmap::process(
 						// mapping mode while being localized on the previous session.
 						optimizedPosesWithOdomCache = _optimizedPoses;
 						optimizedPosesWithOdomCache.insert(_odomCachePoses.begin(), _odomCachePoses.end());
-						refPoses = &optimizedPosesWithOdomCache;
 						for(std::multimap<int, Link>::iterator iter=_odomCacheConstraints.begin(); iter!=_odomCacheConstraints.end(); ++iter)
 						{
 							if(uContains(optimizedPosesWithOdomCache, iter->second.from()) && 
@@ -2753,18 +2793,23 @@ bool Rtabmap::process(
 						}
 					}
 				}
+				std::map<int, int> proximityPathDepths;
+				if(_memory->isIncremental() && _proximityMaxGraphDepth > 0)
+				{
+					proximityPathDepths = graph::computePathDepths(links, signature->id(), _proximityMaxGraphDepth);
+				}
 				for(std::map<int, float>::iterator iter=nearestIds.lower_bound(1); iter!=nearestIds.end(); ++iter)
 				{
 					if(_memory->getStMem().find(iter->first) == _memory->getStMem().end())
 					{
 						if(_memory->isIncremental() && _proximityMaxGraphDepth > 0)
 						{
-							std::list<std::pair<int, Transform> > path = graph::computePath(*refPoses, links, signature->id(), iter->first);
-							UDEBUG("Graph depth to %d = %ld", iter->first, path.size());
-							if(!path.empty() && (int)path.size() <= _proximityMaxGraphDepth)
+							std::map<int, int>::const_iterator depthIter = proximityPathDepths.find(iter->first);
+							if(depthIter == proximityPathDepths.end())
 							{
-								nearestPoses.insert(std::make_pair(iter->first, _optimizedPoses.at(iter->first)));
+								continue;
 							}
+							nearestPoses.insert(std::make_pair(iter->first, _optimizedPoses.at(iter->first)));
 						}
 						else
 						{
@@ -3139,6 +3184,7 @@ bool Rtabmap::process(
 				loopClosureVisualMatches = info.matches;
 				loopClosureVisualVariance = info.variance;
 				rejectedLoopClosure = transform.isNull();
+				globalLoopClosureTransform = transform.isNull()?Transform():transform.inverse();
 				if(rejectedLoopClosure)
 				{
 					UWARN("Rejected loop closure %d -> %d: %s",
@@ -3188,36 +3234,64 @@ bool Rtabmap::process(
 	// Landmark
 	//============================================================
 	std::map<int, std::set<int> > landmarksDetected; // <Landmark ID, list of nodes that saw this landmark>
+	std::map<int, Transform> landmarksDetectedTransforms; // <Landmark ID, observation from the new node>, kept as the link is removed if rejected after graph optimization
+	int landmarkNormalRejected = 0; // first landmark rejected by RGBD/LandmarkMaxNormalError
+	float landmarkNormalError = -1.0f; // largest normal error (rad) of the landmarks checked by RGBD/LandmarkMaxNormalError, -1 if none
 	if(!signature->getLandmarks().empty() && !_graphOptimizer->landmarksIgnored() && signature->getWeight()!=-1)
 	{
-		bool hasGlobalLoopClosuresInOdomCache = !graph::filterLinks(_odomCacheConstraints, Link::kGlobalClosure, true).empty() || _loopClosureHypothesis.first != 0;
-		UDEBUG("hasGlobalLoopClosuresInOdomCache=%d", hasGlobalLoopClosuresInOdomCache?1:0);
+		// Localized only if a localization has been applied: if the first one is delayed (see
+		// RGBD/MaxOdomCacheSize), the map correction isn't updated and the pose of the
+		// new node is still in the odometry frame.
+		const bool localizedInOdomCache = !_memory->isIncremental() && _localizationApplied;
+		UDEBUG("localizedInOdomCache=%d", localizedInOdomCache?1:0);
+		std::vector<int> landmarksRejected;
 		for(std::map<int, Link>::const_iterator iter=signature->getLandmarks().begin(); iter!=signature->getLandmarks().end(); ++iter)
 		{
 			if(uContains(_memory->getLandmarksIndex(), iter->first) &&
 					_memory->getLandmarksIndex().find(iter->first)->second.size()>1)
 			{
+				float normalError = -1.0f; // set if checked by RGBD/LandmarkMaxNormalError
 				if(!_memory->isIncremental() &&          // In localization mode
-					!hasGlobalLoopClosuresInOdomCache && // If there are global loop closures in odom cache, we can keep far landmarks
+					!localizedInOdomCache &&             // If there are localization links in odom cache, we can keep far landmarks
+					_loopClosureHypothesis.first == 0 && // or if this node has a global loop closure
 					_localRadius>0.0 &&
 					iter->second.transform().getNormSquared() > _localRadius*_localRadius)
 				{
-					// Ignore landmark detections over local radius
+					// Remove landmark detections over local radius, so that they are not
+					// added back to the graph on a later optimization
 					UWARN("Ignoring landmark %d for localization as it is too far (%fm > %s=%f) "
-							"and odom cache doesn't contain global loop closure(s).",
+							"and odom cache doesn't contain localization link(s).",
 							iter->first,
 							iter->second.transform().getNorm(),
 							Parameters::kRGBDLocalRadius().c_str(),
 							_localRadius);
+					landmarksRejected.push_back(iter->first);
+				}
+				else if(_landmarkMaxNormalError > 0.0f &&
+						!_memory->isIncremental() &&           // In localization mode (in mapping mode, the landmark's pose can be wrong, and corrected by next detections)
+						iter->second.rotVariance() < 9999.0 && // orientation used (not ignored)
+						!isLandmarkNormalValid(signature, iter->first, iter->second, localizedInOdomCache, &normalError))
+				{
+					landmarksRejected.push_back(iter->first);
+					if(landmarkNormalRejected == 0)
+					{
+						landmarkNormalRejected = -iter->first;
+					}
 				}
 				else
 				{
 					UINFO("Landmark %d observed again! Seen the first time by node %d.", -iter->first, *_memory->getLandmarksIndex().find(iter->first)->second.begin());
 					landmarksDetected.insert(std::make_pair(iter->first, _memory->getLandmarksIndex().find(iter->first)->second));
+					landmarksDetectedTransforms.insert(std::make_pair(iter->first, iter->second.transform()));
 					rejectedLoopClosure = false; // If it was true, it will be set back to false if landmarks are rejected on graph optimization
 					loopClosureLinksAdded.push_back(std::make_pair(signature->id(), iter->first));
 				}
+				landmarkNormalError = std::max(landmarkNormalError, normalError);
 			}
+		}
+		for(size_t i=0; i<landmarksRejected.size(); ++i)
+		{
+			_memory->removeLink(signature->id(), landmarksRejected[i]);
 		}
 	}
 
@@ -3406,6 +3480,53 @@ bool Rtabmap::process(
 						rejectLocalization = true;
 					}
 
+					// Graph repair: if the same old loop closure is responsible of the
+					// rejection two times in a row, try to remove it (see RGBD/OptimizeMaxErrorRepairRadius)
+					Link repairLink;
+					std::pair<int, int> repairLinkIds(0,0);
+					if(!rejectLocalization && _optimizationMaxError > 0.0f && _optimizationMaxErrorRepairRadius > 0.0)
+					{
+						std::set<std::pair<int, int> > newLinks;
+						for(std::multimap<int, Link>::iterator iter=localizationLinks.begin(); iter!=localizationLinks.end(); ++iter)
+						{
+							newLinks.insert(std::make_pair(iter->second.from(), iter->second.to()));
+						}
+						repairLink = findLoopClosureToRepair(maxGraphErrors, optPoses, edgeConstraintsOut, newLinks);
+						if(repairLink.isValid())
+						{
+							repairLinkIds = std::make_pair(repairLink.from(), repairLink.to());
+							if(repairLinkIds == _lastRejectedLoopClosureIds &&
+							   graph::findLink(edgeConstraintsOut, repairLinkIds.first, repairLinkIds.second) != edgeConstraintsOut.end())
+							{
+								UWARN("We detected 2 consecutive loop closure rejections because of the same loop closure link (%d->%d), trying optimization again without that link...",
+									repairLinkIds.first, repairLinkIds.second);
+
+								UDEBUG("priorsIgnored was %s", priorsIgnored?"true":"false");
+								_graphOptimizer->setPriorsIgnored(false); //temporary set false to use priors above to fix nodes of the map
+								graph::MaxGraphErrors repairErrors = maxGraphErrors;
+								removedLinks = repairGraph(
+									repairLink,
+									repairErrors,
+									optPoses,
+									edgeConstraintsOut,
+									optimizationError,
+									optimizationIterations,
+									locOptCovariance,
+									newLinks);
+								_graphOptimizer->setPriorsIgnored(priorsIgnored); // set back
+
+								if(removedLinks.empty())
+								{
+									UWARN("Optimization failed when trying to repair the graph.");
+								}
+								else
+								{
+									maxGraphErrors = repairErrors;
+								}
+							}
+						}
+					}
+
 					if(maxGraphErrors.linearLink.isValid())
 					{
 						maxGraphErrorsLinearIds = std::make_pair(maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
@@ -3418,56 +3539,25 @@ bool Rtabmap::process(
 								_optimizationMaxError);
 						if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
 						{
-							if( _optimizationMaxErrorRepairRadius > 0.0 &&
-								maxGraphErrorsLinearIds == _lastRejectedLoopClosureIds &&
-								graph::findLink(edgeConstraintsOut, maxGraphErrorsLinearIds.first, maxGraphErrorsLinearIds.second) != edgeConstraintsOut.end())
+							UWARN("Rejecting localization (%d <-> %d) in this "
+									"iteration because a wrong loop closure has been "
+									"detected after graph optimization, resulting in "
+									"a maximum graph error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). The "
+									"maximum error ratio parameter \"%s\" is %f of std deviation.",
+									localizationLinks.rbegin()->second.from(),
+									localizationLinks.rbegin()->second.to(),
+									maxGraphErrors.linearRatio,
+									maxGraphErrors.linearLink.from(),
+									maxGraphErrors.linearLink.to(),
+									maxGraphErrors.linearLink.type(),
+									maxGraphErrors.linear,
+									sqrt(maxGraphErrors.linearLink.transVariance()),
+									Parameters::kRGBDOptimizeMaxError().c_str(),
+									_optimizationMaxError);
+							rejectLocalization = true;
+							if(repairLink.isValid())
 							{
-								UWARN("We detected 2 consecutive loop closure rejections because of the same loop closure link (%d->%d), trying optimization again without that link...",
-									maxGraphErrorsLinearIds.first, maxGraphErrorsLinearIds.second);
-	
-								UDEBUG("priorsIgnored was %s", priorsIgnored?"true":"false");
-								_graphOptimizer->setPriorsIgnored(false); //temporary set false to use priors above to fix nodes of the map
-								removedLinks = repairGraph(
-									maxGraphErrors,
-									optPoses,
-									edgeConstraintsOut,
-									optimizationError,
-									optimizationIterations,
-									locOptCovariance);
-								_graphOptimizer->setPriorsIgnored(priorsIgnored); // set back
-	
-								if(removedLinks.empty())
-								{
-									UWARN("Optimization failed when trying to repair the graph.");
-									rejectLocalization = true;
-								}
-							}
-							else {
-								rejectLocalization = true;
-							}
-	
-							if(rejectLocalization)
-							{
-								UWARN("Rejecting localization (%d <-> %d) in this "
-										"iteration because a wrong loop closure has been "
-										"detected after graph optimization, resulting in "
-										"a maximum graph error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). The "
-										"maximum error ratio parameter \"%s\" is %f of std deviation.",
-										localizationLinks.rbegin()->second.from(),
-										localizationLinks.rbegin()->second.to(),
-										maxGraphErrors.linearRatio,
-										maxGraphErrors.linearLink.from(),
-										maxGraphErrors.linearLink.to(),
-										maxGraphErrors.linearLink.type(),
-										maxGraphErrors.linear,
-										sqrt(maxGraphErrors.linearLink.transVariance()),
-										Parameters::kRGBDOptimizeMaxError().c_str(),
-										_optimizationMaxError);
-								
-								if(maxGraphErrors.linearLink.type() != Link::kNeighbor)
-								{
-									_lastRejectedLoopClosureIds = maxGraphErrorsLinearIds;
-								}
+								_lastRejectedLoopClosureIds = repairLinkIds;
 							}
 						}
 						else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !_graphOptimizer->isRobust())
@@ -3512,6 +3602,10 @@ bool Rtabmap::process(
 									Parameters::kRGBDOptimizeMaxError().c_str(),
 									_optimizationMaxError);
 							rejectLocalization = true;
+							if(repairLink.isValid())
+							{
+								_lastRejectedLoopClosureIds = repairLinkIds;
+							}
 						}
 						else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !_graphOptimizer->isRobust())
 						{
@@ -3709,22 +3803,7 @@ bool Rtabmap::process(
 						maxGraphErrorsRemovedCount = removedLinks.size();
 					}
 
-					// Count how many localization links are in the constraints
-					bool hadAlreadyLocalizationLinks = false;
-					for(std::multimap<int, Link>::iterator iter=_odomCacheConstraints.begin();
-							iter!=_odomCacheConstraints.end(); ++iter)
-					{
-						if(iter->second.type() == Link::kGlobalClosure ||
-						   iter->second.type() == Link::kLocalSpaceClosure ||
-						   iter->second.type() == Link::kLocalTimeClosure ||
-						   iter->second.type() == Link::kUserClosure ||
-						   iter->second.type() == Link::kNeighborMerged ||
-						   iter->second.type() == Link::kLandmark)
-						{
-							hadAlreadyLocalizationLinks = true;
-							break;
-						}
-					}
+					const bool hadAlreadyLocalizationLinks = hasLocalizationLinksInOdomCache();
 
 					// update localization links
 					UASSERT(uContains(optPoses, signature->id()));
@@ -3761,6 +3840,7 @@ bool Rtabmap::process(
 					if(hadAlreadyLocalizationLinks || _maxOdomCacheSize == 0)
 					{
 						UINFO("Update localization");
+						_localizationApplied = true;
 
 						// update odomCachePoses with optimized poses (but make sure to put them back in odom frame)
 						Transform mapToOdomCache = signature->getPose() * newOptPoseInv;
@@ -3943,34 +4023,41 @@ bool Rtabmap::process(
 				}
 
 				bool reject = false;
-				if(maxGraphErrors.linearLink.isValid())
+				// Graph repair: if the same old loop closure is responsible of the
+				// rejection two times in a row, try to remove it (see RGBD/OptimizeMaxErrorRepairRadius)
+				Link repairLink;
+				std::pair<int, int> repairLinkIds(0,0);
+				if(_optimizationMaxError > 0.0f && _optimizationMaxErrorRepairRadius > 0.0)
 				{
-					maxGraphErrorsLinearIds = std::make_pair(maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
-					UINFO("Max optimization linear error = %f m (link %d->%d, var=%f, ratio error/std=%f)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to(), maxGraphErrors.linearLink.transVariance(), maxGraphErrors.linear/sqrt(maxGraphErrors.linearLink.transVariance()));
-					if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
+					std::set<std::pair<int, int> > newLinks(loopClosureLinksAdded.begin(), loopClosureLinksAdded.end());
+					repairLink = findLoopClosureToRepair(maxGraphErrors, poses, constraints, newLinks);
+					if(repairLink.isValid())
 					{
-						if( _optimizationMaxErrorRepairRadius > 0.0 &&
-							maxGraphErrorsLinearIds == _lastRejectedLoopClosureIds &&
-							graph::findLink(constraints, maxGraphErrorsLinearIds.first, maxGraphErrorsLinearIds.second) != constraints.end())
+						repairLinkIds = std::make_pair(repairLink.from(), repairLink.to());
+						if(repairLinkIds == _lastRejectedLoopClosureIds &&
+						   graph::findLink(constraints, repairLinkIds.first, repairLinkIds.second) != constraints.end())
 						{
 							UWARN("We detected 2 consecutive loop closure rejections because of the same loop closure link (%d->%d), trying optimization again without that link...",
-								maxGraphErrorsLinearIds.first, maxGraphErrorsLinearIds.second);
+								repairLinkIds.first, repairLinkIds.second);
 
+							graph::MaxGraphErrors repairErrors = maxGraphErrors;
 							std::list<std::pair<int, int> > removedLinks = repairGraph(
-								maxGraphErrors,
+								repairLink,
+								repairErrors,
 								poses,
 								constraints,
 								optimizationError,
 								optimizationIterations,
-								covariance);
+								covariance,
+								newLinks);
 
 							if(removedLinks.empty())
 							{
 								UWARN("Optimization failed when trying to repair the graph.");
-								reject = true;
 							}
 							else
 							{
+								maxGraphErrors = repairErrors;
 								for(auto link: removedLinks)
 								{
 									UWARN("Removing link %d->%d from memory", link.first, link.second);
@@ -3981,33 +4068,35 @@ bool Rtabmap::process(
 								maxGraphErrorsRemovedCount = removedLinks.size();
 							}
 						}
-						else {
-							reject = true;
-						}
+					}
+				}
 
-						if(reject)
+				if(maxGraphErrors.linearLink.isValid())
+				{
+					maxGraphErrorsLinearIds = std::make_pair(maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
+					UINFO("Max optimization linear error = %f m (link %d->%d, var=%f, ratio error/std=%f)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to(), maxGraphErrors.linearLink.transVariance(), maxGraphErrors.linear/sqrt(maxGraphErrors.linearLink.transVariance()));
+					if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
+					{
+						UWARN("Rejecting all added loop closures (%d, first is %d <-> %d) in this "
+							"iteration because a wrong loop closure has been "
+							"detected after graph optimization, resulting in "
+							"a maximum graph error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). The "
+							"maximum error ratio parameter \"%s\" is %f of std deviation.",
+							(int)loopClosureLinksAdded.size(),
+							loopClosureLinksAdded.front().first,
+							loopClosureLinksAdded.front().second,
+							maxGraphErrors.linearRatio,
+							maxGraphErrors.linearLink.from(),
+							maxGraphErrors.linearLink.to(),
+							maxGraphErrors.linearLink.type(),
+							maxGraphErrors.linear,
+							sqrt(maxGraphErrors.linearLink.transVariance()),
+							Parameters::kRGBDOptimizeMaxError().c_str(),
+							_optimizationMaxError);
+						reject = true;
+						if(repairLink.isValid())
 						{
-							UWARN("Rejecting all added loop closures (%d, first is %d <-> %d) in this "
-								"iteration because a wrong loop closure has been "
-								"detected after graph optimization, resulting in "
-								"a maximum graph error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). The "
-								"maximum error ratio parameter \"%s\" is %f of std deviation.",
-								(int)loopClosureLinksAdded.size(),
-								loopClosureLinksAdded.front().first,
-								loopClosureLinksAdded.front().second,
-								maxGraphErrors.linearRatio,
-								maxGraphErrors.linearLink.from(),
-								maxGraphErrors.linearLink.to(),
-								maxGraphErrors.linearLink.type(),
-								maxGraphErrors.linear,
-								sqrt(maxGraphErrors.linearLink.transVariance()),
-								Parameters::kRGBDOptimizeMaxError().c_str(),
-								_optimizationMaxError);
-
-							if(maxGraphErrors.linearLink.type() != Link::kNeighbor)
-							{
-								_lastRejectedLoopClosureIds = maxGraphErrorsLinearIds;
-							}
+							_lastRejectedLoopClosureIds = repairLinkIds;
 						}
 					}
 					else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !_graphOptimizer->isRobust())
@@ -4048,6 +4137,10 @@ bool Rtabmap::process(
 							  Parameters::kRGBDOptimizeMaxError().c_str(),
 							  _optimizationMaxError);
 						reject = true;
+						if(repairLink.isValid())
+						{
+							_lastRejectedLoopClosureIds = repairLinkIds;
+						}
 					}
 					else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !_graphOptimizer->isRobust())
 					{
@@ -4171,7 +4264,9 @@ bool Rtabmap::process(
 	}
 
 	// Posterior is empty if a bad signature is detected
-	float vpHypothesis = posterior.size()?posterior.at(Memory::kIdVirtual):0.0f;
+	// The virtual place is the first location of the posterior when it is one of them.
+	const std::vector<int> & vpIds = _bayesFilter->getPosteriorIds();
+	float vpHypothesis = (vpIds.size() && vpIds[0]==Memory::kIdVirtual)?_bayesFilter->getPosteriorValues()[0]:0.0f;
 	int loopId = _loopClosureHypothesis.first>0?_loopClosureHypothesis.first:lastProximitySpaceClosureId;
 
 	// prepare statistics
@@ -4230,6 +4325,12 @@ bool Rtabmap::process(
 			statistics_.addStatistic(Statistics::kLoopOptimization_iterations(), optimizationIterations);
 			statistics_.addStatistic(Statistics::kLoopLandmark_detected(), landmarksDetected.empty()?0:-landmarksDetected.begin()->first);
 			statistics_.addStatistic(Statistics::kLoopLandmark_detected_node_ref(), landmarksDetected.empty() || landmarksDetected.begin()->second.empty()?0:*landmarksDetected.begin()->second.begin());
+			statistics_.addStatistic(Statistics::kLoopLandmark_normal_rejected(), landmarkNormalRejected);
+			if(landmarkNormalError >= 0.0f)
+			{
+				// only when checked, accepted or not
+				statistics_.addStatistic(Statistics::kLoopLandmark_normal_error(), landmarkNormalError*180.0f/M_PI);
+			}
 			statistics_.addStatistic(Statistics::kLoopVisual_inliers_mean_dist(), loopClosureVisualInliersMeanDist);
 			statistics_.addStatistic(Statistics::kLoopVisual_inliers_distribution(), loopClosureVisualInliersDistribution);
 			OptimizerGTSAM * gtsamOpt = dynamic_cast<OptimizerGTSAM*>(_graphOptimizer);
@@ -4255,6 +4356,21 @@ bool Rtabmap::process(
 
 			statistics_.addStatistic(Statistics::kLoopDistance_since_last_loc(), _distanceTravelledSinceLastLocalization);
 
+			// Transform of the localization attempted, observed from the new node,
+			// when no global loop closure or proximity detection was accepted
+			// (accepted ones are set below): the landmark observation (new node ->
+			// landmark), accepted or rejected, else the rejected global loop closure
+			// (on the highest hypothesis), if a transform could be computed for it.
+			if(!landmarksDetected.empty())
+			{
+				UASSERT(uContains(landmarksDetectedTransforms, landmarksDetected.begin()->first));
+				statistics_.setLoopClosureTransform(landmarksDetectedTransforms.at(landmarksDetected.begin()->first));
+			}
+			else if(!globalLoopClosureTransform.isNull())
+			{
+				statistics_.setLoopClosureTransform(globalLoopClosureTransform);
+			}
+
 			float x,y,z,roll,pitch,yaw;
 			if(_loopClosureHypothesis.first || lastProximitySpaceClosureId || (!rejectedLoopClosure && !landmarksDetected.empty()))
 			{
@@ -4264,8 +4380,11 @@ bool Rtabmap::process(
 					UASSERT(sLoop);
 					std::multimap<int, Link>::const_iterator loopIter =  sLoop->getLinks().find(signature->id());
 					UASSERT(loopIter!=sLoop->getLinks().end());
-					UINFO("Set loop closure transform = %s", loopIter->second.transform().prettyPrint().c_str());
-					statistics_.setLoopClosureTransform(loopIter->second.transform());
+					// Observed from the new node: new node -> loop closure node.
+					// Null in appearance-only mode (RGBD/Enabled=false).
+					Transform loopClosureTransform = loopIter->second.transform().isNull()?Transform():loopIter->second.transform().inverse();
+					UINFO("Set loop closure transform = %s", loopClosureTransform.prettyPrint().c_str());
+					statistics_.setLoopClosureTransform(loopClosureTransform);
 
 					statistics_.addStatistic(Statistics::kLoopVisual_words(), sLoop->getWords().size());
 
@@ -4362,6 +4481,7 @@ bool Rtabmap::process(
 
 			//Epipolar geometry constraint
 			statistics_.addStatistic(Statistics::kLoopRejectedHypothesis(), rejectedLoopClosure?1.0f:0);
+			statistics_.addStatistic(Statistics::kLoopLocalization_delayed(), delayedLocalization?1.0f:0);
 
 			statistics_.addStatistic(Statistics::kMemorySmall_movement(), smallDisplacement?1.0f:0);
 			statistics_.addStatistic(Statistics::kMemoryDistance_travelled(), _distanceTravelled);
@@ -4394,6 +4514,13 @@ bool Rtabmap::process(
 				statistics_.setWeights(weights);
 				if(_publishPdf)
 				{
+					const std::vector<int> & ids = _bayesFilter->getPosteriorIds();
+					const std::vector<float> & values = _bayesFilter->getPosteriorValues();
+					std::map<int, float> posterior;
+					for(size_t i=0; i<ids.size(); ++i)
+					{
+						posterior.insert(posterior.end(), std::make_pair(ids[i], values[i]));
+					}
 					statistics_.setPosterior(posterior);
 				}
 				if(_publishLikelihood)
@@ -4425,8 +4552,13 @@ bool Rtabmap::process(
 	}
 	if(!_publishLastSignatureData)
 	{
+		// Keep the occupancy grid (compressed AND raw) on the published copy:
+		// downstream consumers rely on it to generate global occupancy grid
+		// in the same process (e.g. the raw occupancy grid used by the MainWindow 
+		// or ROS rtabmap_slam) or on an external process (the compressed occupancy
+		// grid published over ROS rtabmap_msgs/MapData).
 		lastSignatureData.sensorData().clearCompressedData(true, true, true, false);
-		lastSignatureData.sensorData().clearRawData();
+		lastSignatureData.sensorData().clearRawData(true, true, true, false);
 	}
 	if(!_rawDataKept)
 	{
@@ -4458,7 +4590,7 @@ bool Rtabmap::process(
 			_memory->isIncremental() &&              // only in mapping mode
 			graph::filterLinks(signature->getLinks(), Link::kSelfRefLink).size() == 0 &&      // alone in the current map
 			(landmarksDetected.empty() || rejectedLoopClosure) &&      // if we re not seeing a landmark from a previous map
-			_memory->getWorkingMem().size()>=2)       // The working memory should not be empty (beside virtual signature)
+			_memory->getWorkingMemSize(true)>0)       // The working memory should not be empty
 		{
 			UWARN("Ignoring location %d because a global loop closure is required before starting a new map!",
 					signature->id());
@@ -4545,26 +4677,29 @@ bool Rtabmap::process(
 	//============================================================
 	double totalTime = timerTotal.ticks();
 	ULOGGER_INFO("Total time processing = %fs...", totalTime);
-	if(!lastSignatureWasIntermediateNode && // skip memory management on intermediate nodes
-		((_maxTimeAllowed != 0 && totalTime*1000>_maxTimeAllowed) ||
-		 (_maxMemoryAllowed != 0 && _memory->getWorkingMem().size() > _maxMemoryAllowed)))
+	if(!lastSignatureWasIntermediateNode) // skip memory management on intermediate nodes
 	{
-		if(_maxTimeAllowed!=0 && totalTime*1000>_maxTimeAllowed)
+		size_t workingMemSize = _memory->getWorkingMemSize(true);
+		if((_maxTimeAllowed != 0 && totalTime*1000 > _maxTimeAllowed) ||
+			(_maxMemoryAllowed != 0 && workingMemSize > _maxMemoryAllowed))
 		{
-			ULOGGER_INFO("Removing old signatures because time limit is reached %f ms > %f ms...",
-				totalTime*1000, _maxTimeAllowed);
-		}
-		if(_maxMemoryAllowed != 0 && _memory->getWorkingMem().size() > _maxMemoryAllowed)
-		{
-			ULOGGER_INFO("Removing old signatures because memory limit is reached %d > %d...",
-				_memory->getWorkingMem().size(), _maxMemoryAllowed);
-		}
-		immunizedLocations.insert(_lastLocalizationNodeId); // keep the latest localization in working memory
-		std::list<int> transferred = _memory->forget(immunizedLocations);
-		signaturesRemoved.insert(signaturesRemoved.end(), transferred.begin(), transferred.end());
-		if(!_someNodesHaveBeenTransferred && transferred.size())
-		{
-			_someNodesHaveBeenTransferred = true; // only used to hide a warning on close nodes immunization
+			if(_maxTimeAllowed!=0 && totalTime*1000 > _maxTimeAllowed)
+			{
+				ULOGGER_INFO("Removing old signatures because time limit is reached %f ms > %f ms...",
+					totalTime*1000, _maxTimeAllowed);
+			}
+			if(_maxMemoryAllowed != 0 && workingMemSize > _maxMemoryAllowed)
+			{
+				ULOGGER_INFO("Removing old signatures because memory limit is reached %d > %d...",
+					(int)workingMemSize, _maxMemoryAllowed);
+			}
+			immunizedLocations.insert(_lastLocalizationNodeId); // keep the latest localization in working memory
+			std::list<int> transferred = _memory->forget(immunizedLocations);
+			signaturesRemoved.insert(signaturesRemoved.end(), transferred.begin(), transferred.end());
+			if(!_someNodesHaveBeenTransferred && transferred.size())
+			{
+				_someNodesHaveBeenTransferred = true; // only used to hide a warning on close nodes immunization
+			}
 		}
 	}
 	_lastProcessTime = totalTime;
@@ -4625,7 +4760,7 @@ bool Rtabmap::process(
 				int lastId = signaturesRemoved.front();
 				UDEBUG("Detected that only last signature has been removed (lastId=%d)", lastId);
 				_optimizedPoses.erase(lastId);
-				for(std::multimap<int, Link>::iterator iter=_constraints.find(lastId); iter!=_constraints.end() && iter->first==lastId;++iter)
+				for(std::multimap<int, Link>::iterator iter=_constraints.lower_bound(lastId); iter!=_constraints.end() && iter->first==lastId;++iter)
 				{
 					if(iter->second.to() != iter->second.from())
 					{
@@ -4683,6 +4818,12 @@ bool Rtabmap::process(
 			_constraints.clear();
 		}
 	}
+	if(!_previousMapsOptimizedPoses.empty() && _memory->getLastWorkingSignature(false))
+	{
+		// only the links of the new node can have merged previous maps
+		updatePreviousMapsOptimizedPoses(&_memory->getLastWorkingSignature(false)->getLinks());
+	}
+
 	// just some verifications to make sure that planning path is still in the local map!
 	if(_path.size())
 	{
@@ -4716,8 +4857,10 @@ bool Rtabmap::process(
 		statistics_.addStatistic(Statistics::kMemoryImmunized_locally_max(), maxLocalLocationsImmunized);
 
 		// place after transfer because the memory/local graph may have changed
-		statistics_.addStatistic(Statistics::kMemoryWorking_memory_size(), _memory->getWorkingMem().size());
-		statistics_.addStatistic(Statistics::kMemoryShort_time_memory_size(), _memory->getStMem().size());
+		statistics_.addStatistic(Statistics::kMemoryWorking_memory_size(), _memory->getWorkingMemSize(true));
+		statistics_.addStatistic(Statistics::kMemoryWorking_memory_inter_size(), _memory->getWorkingMemIntermediateNodesCount());
+		statistics_.addStatistic(Statistics::kMemoryShort_time_memory_size(), _memory->getStMem().size()-_memory->getStMemIntermediateNodesCount());
+		statistics_.addStatistic(Statistics::kMemoryShort_time_memory_inter_size(), _memory->getStMemIntermediateNodesCount());
 		statistics_.addStatistic(Statistics::kMemoryDatabase_memory_used(), _memory->getDatabaseMemoryUsed());
 
 		// Set local graph
@@ -4866,7 +5009,7 @@ bool Rtabmap::process(
 		}
 
 		std::vector<int> ids;
-		ids.reserve(_memory->getWorkingMem().size() + _memory->getStMem().size());
+		ids.reserve(_memory->getWorkingMemSize(false) + _memory->getStMem().size());
 		for(std::set<int>::const_iterator iter=_memory->getStMem().begin(); iter!=_memory->getStMem().end(); ++iter)
 		{
 			ids.push_back(*iter);
@@ -4928,7 +5071,7 @@ bool Rtabmap::process(
 									0,
 									refWordsCount,
 									dictionarySize,
-									int(_memory->getWorkingMem().size()),
+									int(_memory->getWorkingMemSize(false)),
 									rejectedLoopClosure?1:0,
 									0,
 									0,
@@ -5000,7 +5143,9 @@ void Rtabmap::setMemoryThreshold(int maxMemoryAllowed)
 
 void Rtabmap::setWorkingDirectory(std::string path)
 {
-	path = uReplaceChar(path, '~', UDirectory::homeDir());
+	// Expand leading "~" to the user's home directory (shell convention), not
+	// the ones in Windows 8.3 short names (e.g. C:\Users\RUNNER~1\...).
+	path = UDirectory::expandHomeDir(path);
 	if(!path.empty() && UDirectory::exists(path))
 	{
 		ULOGGER_DEBUG("Comparing new working directory path \"%s\" with \"%s\"", path.c_str(), _wDir.c_str());
@@ -5039,10 +5184,7 @@ void Rtabmap::rejectLastLoopClosure()
 		bool linksRemoved = false;
 		for(std::multimap<int, Link>::iterator iter = links.begin(); iter!=links.end(); ++iter)
 		{
-			if(iter->second.type() == Link::kGlobalClosure ||
-				iter->second.type() == Link::kLocalSpaceClosure ||
-				iter->second.type() == Link::kLocalTimeClosure ||
-				iter->second.type() == Link::kUserClosure)
+			if(iter->second.isLoopClosure())
 			{
 				_memory->removeLink(iter->second.from(), iter->second.to());
 				std::multimap<int, Link>::iterator jter = graph::findLink(_constraints, iter->second.from(), iter->second.to(), true);
@@ -5150,6 +5292,151 @@ void Rtabmap::setOptimizedPoses(const std::map<int, Transform> & poses, const st
 {
 	_optimizedPoses = poses;
     _constraints = constraints;
+	updatePreviousMapsOptimizedPoses();
+}
+
+// When the graph to optimize connects the current local map to previous maps
+// (e.g., the first loop closure of a new session), the poses of the previous maps
+// recomputed from the links by Optimizer::getConnectedGraph() can be a poor initial
+// guess (e.g., a large map with odometry drift corrected by many loop closures),
+// on which the optimization may diverge. Use the last optimized poses (nodes and
+// landmarks) of the maps instead: the map containing the root keeps its frame, the
+// others are moved in it through the links connecting them (directly or through
+// other maps, a landmark observed by two maps included). Other poses (e.g., new
+// nodes) are kept as recomputed.
+void Rtabmap::setInitialGuessFromPreviousMaps(
+		int fromId,
+		const std::map<int, Transform> & guessPoses,
+		const std::multimap<int, Link> & links,
+		std::map<int, Transform> & poses) const
+{
+	if((guessPoses.empty() && _previousMapsOptimizedPoses.empty()) || poses.find(fromId) == poses.end())
+	{
+		return;
+	}
+	// Groups of poses: 0 is the current local map (guess), then the previous maps.
+	// Without previous maps, the guess alone is used: the nodes already optimized
+	// keep their optimized poses (only the new ones are recomputed from the
+	// links), so that the optimization doesn't start again from poses chained
+	// from the links, which can be far from the solution on large graphs.
+	std::vector<const std::map<int, Transform> *> groups;
+	groups.push_back(&guessPoses);
+	for(std::list<std::map<int, Transform> >::const_iterator iter=_previousMapsOptimizedPoses.begin(); iter!=_previousMapsOptimizedPoses.end(); ++iter)
+	{
+		groups.push_back(&(*iter));
+	}
+	std::map<int, int> nodeGroups; // node or landmark id -> group (the current local map first)
+	for(std::map<int, Transform>::iterator iter=poses.begin(); iter!=poses.end(); ++iter)
+	{
+		for(size_t i=0; i<groups.size(); ++i)
+		{
+			if(groups[i]->find(iter->first) != groups[i]->end())
+			{
+				nodeGroups.insert(std::make_pair(iter->first, (int)i));
+				break;
+			}
+		}
+	}
+	std::map<int, int>::iterator rootGroup = nodeGroups.find(fromId);
+	if(rootGroup == nodeGroups.end())
+	{
+		return;
+	}
+
+	// Alignment of each group in the root's frame (the root keeps its pose)
+	std::vector<Transform> alignments(groups.size());
+	alignments[rootGroup->second] = poses.at(fromId) * groups[rootGroup->second]->at(fromId).inverse();
+	bool added = true;
+	while(added)
+	{
+		added = false;
+		for(std::multimap<int, Link>::const_iterator iter=links.begin(); iter!=links.end(); ++iter)
+		{
+			const Link & link = iter->second;
+			std::map<int, int>::iterator from = nodeGroups.find(link.from());
+			std::map<int, int>::iterator to = nodeGroups.find(link.to());
+			if(link.transform().isNull() || from == nodeGroups.end() || to == nodeGroups.end() || from->second == to->second)
+			{
+				continue;
+			}
+			const int fromGroup = from->second;
+			const int toGroup = to->second;
+			if(!alignments[fromGroup].isNull() && alignments[toGroup].isNull())
+			{
+				alignments[toGroup] = alignments[fromGroup] * groups[fromGroup]->at(link.from()) * link.transform() * groups[toGroup]->at(link.to()).inverse();
+				added = true;
+			}
+			else if(alignments[fromGroup].isNull() && !alignments[toGroup].isNull())
+			{
+				alignments[fromGroup] = alignments[toGroup] * groups[toGroup]->at(link.to()) * link.transform().inverse() * groups[fromGroup]->at(link.from()).inverse();
+				added = true;
+			}
+		}
+	}
+	int alignedPreviousMaps = 0;
+	for(size_t i=1; i<alignments.size(); ++i)
+	{
+		alignedPreviousMaps += alignments[i].isNull()?0:1;
+	}
+
+	int fromPrevious = 0;
+	int fromGuess = 0;
+	for(std::map<int, Transform>::iterator iter=poses.begin(); iter!=poses.end(); ++iter)
+	{
+		std::map<int, int>::iterator group = nodeGroups.find(iter->first);
+		if(iter->first == fromId || group == nodeGroups.end() || alignments[group->second].isNull())
+		{
+			continue;
+		}
+		iter->second = alignments[group->second] * groups[group->second]->at(iter->first);
+		if(group->second == 0)
+		{
+			++fromGuess;
+		}
+		else
+		{
+			++fromPrevious;
+		}
+	}
+	UINFO("Initial guess: %d poses from the optimized poses of %d previous map(s), %d from the current local map, %d recomputed from the links.",
+			fromPrevious, alignedPreviousMaps, fromGuess, (int)poses.size()-fromPrevious-fromGuess-1);
+}
+
+// The optimized poses of a previous map are not needed anymore once it is
+// merged with the current local map. Only new links can merge it: if they are
+// given, check only them (a node of a previous map, or a landmark it observed,
+// now in the local map).
+void Rtabmap::updatePreviousMapsOptimizedPoses(const std::multimap<int, Link> * newLinks)
+{
+	for(std::list<std::map<int, Transform> >::iterator iter=_previousMapsOptimizedPoses.begin(); iter!=_previousMapsOptimizedPoses.end();)
+	{
+		bool merged = false;
+		if(newLinks)
+		{
+			for(std::multimap<int, Link>::const_iterator jter=newLinks->begin(); jter!=newLinks->end() && !merged; ++jter)
+			{
+				const Link & link = jter->second;
+				merged = (iter->find(link.to()) != iter->end() && _optimizedPoses.find(link.to()) != _optimizedPoses.end()) ||
+						 (iter->find(link.from()) != iter->end() && _optimizedPoses.find(link.from()) != _optimizedPoses.end());
+			}
+		}
+		else
+		{
+			for(std::map<int, Transform>::const_iterator jter=iter->begin(); jter!=iter->end() && !merged; ++jter)
+			{
+				merged = _optimizedPoses.find(jter->first) != _optimizedPoses.end();
+			}
+		}
+		if(merged)
+		{
+			UDEBUG("A previous map (%d poses) is merged with the current local map, clearing its optimized poses.", (int)iter->size());
+			iter = _previousMapsOptimizedPoses.erase(iter);
+		}
+		else
+		{
+			++iter;
+		}
+	}
 }
 
 void Rtabmap::dumpData() const
@@ -5511,6 +5798,7 @@ std::map<int, Transform> Rtabmap::optimizeGraph(
 			std::map<int, Transform> posesOut;
 			std::multimap<int, Link> edgeConstraintsOut;
 			_graphOptimizer->getConnectedGraph(fromId, poses, edgeConstraints, posesOut, edgeConstraintsOut);
+			setInitialGuessFromPreviousMaps(fromId, guessPoses, edgeConstraintsOut, posesOut);
 			optimizedPoses = _graphOptimizer->optimize(fromId, posesOut, edgeConstraintsOut, covariance, 0, error, iterationsDone);
 			if(constraints)
 			{
@@ -5539,31 +5827,239 @@ std::map<int, Transform> Rtabmap::optimizeGraph(
 	return optimizedPoses;
 }
 
+// Whether there are localization links in the odometry cache: global loop closures,
+// proximity links, landmarks, or user links (from addLink()).
+bool Rtabmap::hasLocalizationLinksInOdomCache() const
+{
+	for(std::multimap<int, Link>::const_iterator iter=_odomCacheConstraints.begin(); iter!=_odomCacheConstraints.end(); ++iter)
+	{
+		if(iter->second.type() == Link::kGlobalClosure ||
+		   iter->second.type() == Link::kLocalSpaceClosure ||
+		   iter->second.type() == Link::kUserClosure ||
+		   iter->second.type() == Link::kLandmark)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// Compare the normal (z axis) of a landmark detection with the one of the landmark
+// in the map (see RGBD/LandmarkMaxNormalError). When localized, the full normals are
+// compared using the current localization. Otherwise, only their inclination (angle
+// with the vertical) is compared, which doesn't depend on the yaw of the robot.
+bool Rtabmap::isLandmarkNormalValid(const Signature * signature, int landmarkId, const Link & landmarkLink, bool localized, float * errorOut) const
+{
+	UASSERT(signature);
+	std::map<int, Transform>::const_iterator landmarkIter = _optimizedPoses.find(landmarkId);
+	std::map<int, Transform>::const_iterator poseIter = _optimizedPoses.find(signature->id());
+	if(landmarkIter == _optimizedPoses.end() || poseIter == _optimizedPoses.end())
+	{
+		UDEBUG("Landmark %d or node %d not in the local map, its normal is not checked.", -landmarkId, signature->id());
+		return true;
+	}
+
+	// Orientation of the robot in the map, with roll and pitch from gravity if available
+	Transform robotRotation = poseIter->second.rotation();
+	std::multimap<int, Link>::const_iterator gravityIter = graph::findLink(signature->getLinks(), signature->id(), signature->id(), false, Link::kGravity);
+	if(gravityIter != signature->getLinks().end())
+	{
+		float roll, pitch, yaw;
+		gravityIter->second.transform().getEulerAngles(roll, pitch, yaw);
+		robotRotation = Transform(0, 0, 0, roll, pitch, poseIter->second.theta());
+	}
+	const Eigen::Vector3f detectedNormal = (robotRotation * landmarkLink.transform().rotation()).toEigen3f().rotation().col(2);
+	const Eigen::Vector3f mapNormal = landmarkIter->second.toEigen3f().rotation().col(2);
+
+	float error;
+	if(localized)
+	{
+		error = acos(std::max(-1.0f, std::min(1.0f, detectedNormal.dot(mapNormal))));
+	}
+	else
+	{
+		error = fabs(acos(std::max(-1.0f, std::min(1.0f, detectedNormal.z()))) - acos(std::max(-1.0f, std::min(1.0f, mapNormal.z()))));
+	}
+	if(errorOut)
+	{
+		*errorOut = error;
+	}
+	if(error > _landmarkMaxNormalError)
+	{
+		UWARN("Rejecting detection of landmark %d by node %d: its %s differs from the one in the map by %f rad > %f rad (%s).",
+				-landmarkId, signature->id(), localized?"normal":"inclination", error, _landmarkMaxNormalError,
+				Parameters::kRGBDLandmarkMaxNormalError().c_str());
+		return false;
+	}
+	UDEBUG("Landmark %d: %s error = %f rad", -landmarkId, localized?"normal":"inclination", error);
+	return true;
+}
+
+// Returns the old loop closure to remove to repair the graph when the
+// optimization error is too high (see RGBD/OptimizeMaxErrorRepairRadius), or
+// an invalid link if there is none. The link with the highest error ratio
+// (linear or angular) over RGBD/OptimizeMaxError is selected. If it is a
+// neighbor (odometry) link, it cannot be removed: this happens when a wrong
+// loop closure has a very small variance, the optimizer satisfies it and its
+// error goes on the adjacent neighbor links (#1784). In that case, the loop
+// closure with the highest error ratio around the neighbor link (under
+// RGBD/OptimizeMaxErrorRepairRadius) is returned instead. Loop closures added
+// in this iteration (newLinks) are never returned. If it is a new landmark
+// observation, the old observation of the same landmark with the highest error
+// ratio, seen from farther away, is returned instead (in localization mode, the
+// old observations are the ones in the odometry cache).
+Link Rtabmap::findLoopClosureToRepair(
+	const graph::MaxGraphErrors & maxGraphErrors,
+	const std::map<int, Transform> & poses,
+	const std::multimap<int, Link> & constraints,
+	const std::set<std::pair<int, int> > & newLinks) const
+{
+	Link maxErrorLink;
+	if(maxGraphErrors.linearLink.isValid() && maxGraphErrors.linearRatio > _optimizationMaxError &&
+	   (!maxGraphErrors.angularLink.isValid() || maxGraphErrors.linearRatio >= maxGraphErrors.angularRatio))
+	{
+		maxErrorLink = maxGraphErrors.linearLink;
+	}
+	else if(maxGraphErrors.angularLink.isValid() && maxGraphErrors.angularRatio > _optimizationMaxError)
+	{
+		maxErrorLink = maxGraphErrors.angularLink;
+	}
+	if(!maxErrorLink.isValid())
+	{
+		return Link();
+	}
+	auto isNewLink = [&newLinks](const Link & link)
+	{
+		return newLinks.find(std::make_pair(link.from(), link.to())) != newLinks.end() ||
+			   newLinks.find(std::make_pair(link.to(), link.from())) != newLinks.end();
+	};
+	auto errorRatio = [&poses, this](const std::multimap<int, Link>::value_type & link)
+	{
+		std::multimap<int, Link> single;
+		single.insert(link);
+		graph::MaxGraphErrors errors = graph::computeMaxGraphErrors(poses, single, _graphOptimizer->isSlam2d());
+		return std::max(errors.linearRatio, errors.angularRatio);
+	};
+	if(isNewLink(maxErrorLink))
+	{
+		// When a new observation of a landmark has the highest error, the old observations
+		// of that landmark seen from farther away are more likely to be wrong (e.g., flipped
+		// poses of small or far markers): if they agree with each other, they would make all
+		// new observations rejected. The old one with the highest error is considered instead
+		// for graph repair. Old observations seen from closer are not, so that a far wrong
+		// observation cannot remove good ones. In localization mode, this happens when the
+		// robot localized on wrong observations, still in the odometry cache.
+		if(maxErrorLink.type() != Link::kLandmark)
+		{
+			return Link();
+		}
+		const int landmarkId = maxErrorLink.from()<0?maxErrorLink.from():maxErrorLink.to();
+		const float distance = maxErrorLink.transform().getNorm();
+		const float closerRatio = 0.9f; // at least 10% closer, not to depend on noise for observations at the same distance
+		Link candidate;
+		float candidateRatio = -1.0f;
+		for(std::multimap<int, Link>::const_iterator iter=constraints.begin(); iter!=constraints.end(); ++iter)
+		{
+			const Link & link = iter->second;
+			if(link.type() != Link::kLandmark ||
+			   (link.from() != landmarkId && link.to() != landmarkId) ||
+			   distance >= closerRatio * link.transform().getNorm() ||
+			   isNewLink(link))
+			{
+				continue;
+			}
+			float ratio = errorRatio(*iter);
+			if(ratio > candidateRatio)
+			{
+				candidate = link;
+				candidateRatio = ratio;
+			}
+		}
+		if(candidate.isValid())
+		{
+			UWARN("Highest error is on new observation %d->%d of landmark %d (%f m), the older observation %d->%d "
+				  "seen from farther away (%f m, error ratio=%f) is considered instead for graph repair.",
+				  maxErrorLink.from(), maxErrorLink.to(), -landmarkId, distance,
+				  candidate.from(), candidate.to(), candidate.transform().getNorm(), candidateRatio);
+		}
+		return candidate;
+	}
+	if(maxErrorLink.type() != Link::kNeighbor && maxErrorLink.type() != Link::kNeighborMerged)
+	{
+		return maxErrorLink;
+	}
+
+	std::map<int, Transform>::const_iterator center = poses.find(maxErrorLink.from());
+	if(center == poses.end())
+	{
+		return Link();
+	}
+	Link candidate;
+	float candidateRatio = -1.0f;
+	for(std::multimap<int, Link>::const_iterator iter=constraints.begin(); iter!=constraints.end(); ++iter)
+	{
+		const Link & link = iter->second;
+		if(link.from() == link.to() ||
+		   link.type() == Link::kNeighbor ||
+		   link.type() == Link::kNeighborMerged ||
+		   isNewLink(link))
+		{
+			continue;
+		}
+		std::map<int, Transform>::const_iterator fromPose = poses.find(link.from());
+		std::map<int, Transform>::const_iterator toPose = poses.find(link.to());
+		if(fromPose == poses.end() || toPose == poses.end() ||
+		   std::min(center->second.getDistance(fromPose->second),
+		            center->second.getDistance(toPose->second)) >= _optimizationMaxErrorRepairRadius)
+		{
+			continue;
+		}
+		float ratio = errorRatio(*iter);
+		if(ratio > candidateRatio)
+		{
+			candidate = link;
+			candidateRatio = ratio;
+		}
+	}
+	if(candidate.isValid())
+	{
+		UWARN("Highest error is on neighbor link %d->%d, the loop closure %d->%d (error ratio=%f) "
+			  "around it is considered instead for graph repair.",
+			  maxErrorLink.from(), maxErrorLink.to(), candidate.from(), candidate.to(), candidateRatio);
+	}
+	return candidate;
+}
+
+// Remove linkToRemove from the graph, then other old loop closures with high
+// error under RGBD/OptimizeMaxErrorRepairRadius of it, until both linear and
+// angular error ratios are under RGBD/OptimizeMaxError.
 // If repairing works, all input arguments are updated accordingly to new graph
 // Returns IDs of the links removed from constraints
 std::list<std::pair<int, int> > Rtabmap::repairGraph(
+	const Link & linkToRemove,
 	graph::MaxGraphErrors & maxGraphErrors,
 	std::map<int, Transform> & poses,
 	std::multimap<int, Link> & constraints,
 	double & optimizationError,
 	int & optimizationIterations,
-	cv::Mat & optimizationCovariance)
+	cv::Mat & optimizationCovariance,
+	const std::set<std::pair<int, int> > & newLinks)
 {
-	UASSERT(maxGraphErrors.linearLink.isValid());
-	UASSERT(graph::findLink(constraints, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to()) != constraints.end());
+	UASSERT(linkToRemove.isValid());
+	UASSERT(graph::findLink(constraints, linkToRemove.from(), linkToRemove.to()) != constraints.end());
 
-	int originalMaxErrorLinkFrom = maxGraphErrors.linearLink.from();
-	int originalMaxErrorLinkTo = maxGraphErrors.linearLink.to();
+	int originalMaxErrorLinkFrom = linkToRemove.from();
+	int originalMaxErrorLinkTo = linkToRemove.to();
 
-	graph::MaxGraphErrors subMaxGraphErrors = maxGraphErrors;
+	Link nextLinkToRemove = linkToRemove;
 	std::list<std::pair<int, int> > removedLinks;
 	std::map<int, Transform> subPoses = poses;
 	std::multimap<int, Link> subConstraints = constraints;
-	while(subMaxGraphErrors.linearLink.isValid() && subMaxGraphErrors.linearRatio > _optimizationMaxError)
+	while(nextLinkToRemove.isValid())
 	{
-		removedLinks.push_back(std::make_pair(subMaxGraphErrors.linearLink.from(), subMaxGraphErrors.linearLink.to()));
-		subConstraints.erase(graph::findLink(subConstraints, subMaxGraphErrors.linearLink.from(), subMaxGraphErrors.linearLink.to()));
-		subMaxGraphErrors.linearLink = Link();
+		removedLinks.push_back(std::make_pair(nextLinkToRemove.from(), nextLinkToRemove.to()));
+		subConstraints.erase(graph::findLink(subConstraints, nextLinkToRemove.from(), nextLinkToRemove.to()));
+		nextLinkToRemove = Link();
 
 		// Get connected graph just to check if a node got disconnected (localization mode)
 		std::map<int, Transform> posesOut;
@@ -5609,14 +6105,70 @@ std::list<std::pair<int, int> > Rtabmap::repairGraph(
 			}
 		}
 
+		std::map<int, Transform> guessPoses = subPoses;
 		subPoses = _graphOptimizer->optimize(
 			fromId,
-			subPoses,
+			guessPoses,
 			subConstraintsOut,
 			subOptimizationCovariance,
 			0,
 			&subOptimizationError,
 			&subOptimizationIterations);
+
+		graph::MaxGraphErrors subMaxGraphErrors;
+		if(!subPoses.empty())
+		{
+			subMaxGraphErrors = graph::computeMaxGraphErrors(
+					subPoses,
+					subConstraintsOut,
+					_graphOptimizer->isSlam2d());
+		}
+		if(subPoses.empty() ||
+		   subMaxGraphErrors.linearRatio > _optimizationMaxError ||
+		   subMaxGraphErrors.angularRatio > _optimizationMaxError)
+		{
+			// The poses used as initial guess have been optimized with the removed
+			// link, they may be too distorted for the optimizer to converge back
+			// (local minimum). Try again with an initial guess propagated from
+			// the root through the remaining links (neighbor links first), like
+			// on first optimization (see Optimizer::getConnectedGraph()).
+			std::map<int, Transform> propagatedPoses;
+			std::multimap<int, Link> propagatedLinks;
+			_graphOptimizer->getConnectedGraph(fromId, guessPoses, subConstraintsOut, propagatedPoses, propagatedLinks);
+			cv::Mat propagatedCovariance;
+			double propagatedError = 0.0;
+			int propagatedIterations = 0;
+			std::map<int, Transform> propagatedOptimizedPoses = _graphOptimizer->optimize(
+				fromId,
+				propagatedPoses,
+				subConstraintsOut,
+				propagatedCovariance,
+				0,
+				&propagatedError,
+				&propagatedIterations);
+			if(!propagatedOptimizedPoses.empty())
+			{
+				graph::MaxGraphErrors propagatedMaxGraphErrors = graph::computeMaxGraphErrors(
+						propagatedOptimizedPoses,
+						subConstraintsOut,
+						_graphOptimizer->isSlam2d());
+				if(propagatedMaxGraphErrors.linearLink.isValid() &&
+				   (subPoses.empty() ||
+				    std::max(propagatedMaxGraphErrors.linearRatio, propagatedMaxGraphErrors.angularRatio) <
+				    std::max(subMaxGraphErrors.linearRatio, subMaxGraphErrors.angularRatio)))
+				{
+					UWARN("Optimization error is lower (linear=%f, angular=%f) when restarting from "
+						"an initial guess propagated from node %d through the remaining links (was linear=%f, angular=%f).",
+						propagatedMaxGraphErrors.linearRatio, propagatedMaxGraphErrors.angularRatio, fromId,
+						subMaxGraphErrors.linearRatio, subMaxGraphErrors.angularRatio);
+					subPoses = propagatedOptimizedPoses;
+					subMaxGraphErrors = propagatedMaxGraphErrors;
+					subOptimizationCovariance = propagatedCovariance;
+					subOptimizationError = propagatedError;
+					subOptimizationIterations = propagatedIterations;
+				}
+			}
+		}
 
 		if(subPoses.empty())
 		{
@@ -5624,36 +6176,36 @@ std::list<std::pair<int, int> > Rtabmap::repairGraph(
 		}
 		else
 		{
-			subMaxGraphErrors = graph::computeMaxGraphErrors(
-					subPoses,
-					subConstraintsOut);
 			if(!subMaxGraphErrors.linearLink.isValid())
 			{
 				UWARN("Could not compute graph errors! Wrong loop closures could be accepted!");
 			}
-			else if(subMaxGraphErrors.linearRatio > _optimizationMaxError)
+			else if(subMaxGraphErrors.linearRatio > _optimizationMaxError ||
+			        subMaxGraphErrors.angularRatio > _optimizationMaxError)
 			{
-				float distance = poses.at(originalMaxErrorLinkFrom).getDistance(poses.at(subMaxGraphErrors.linearLink.from()));
-				if(subMaxGraphErrors.linearLink.type() != Link::kNeighbor && distance < _optimizationMaxErrorRepairRadius)
+				Link link = findLoopClosureToRepair(subMaxGraphErrors, subPoses, subConstraintsOut, newLinks);
+				float distance = link.isValid()?poses.at(originalMaxErrorLinkFrom).getDistance(poses.at(link.from())):0.0f;
+				if(link.isValid() && distance < _optimizationMaxErrorRepairRadius)
 				{
-					UWARN("Optimization error is still high (%f, on link %d->%d type=%d) after removing the loop closure with the highest error. "
-						"As it is close (%f m < %s=%f m) to original loop closure with high error (%d->%d), we will reject again this one to see if it helps.",
-						subMaxGraphErrors.linearRatio, subMaxGraphErrors.linearLink.from(), subMaxGraphErrors.linearLink.to(), subMaxGraphErrors.linearLink.type(),
+					UWARN("Optimization error is still high (linear=%f, angular=%f) after removing the loop closure with the highest error. "
+						"As the loop closure %d->%d (type=%d) is close (%f m < %s=%f m) to original loop closure with high error (%d->%d), we will reject again this one to see if it helps.",
+						subMaxGraphErrors.linearRatio, subMaxGraphErrors.angularRatio, link.from(), link.to(), link.type(),
 						distance, Parameters::kRGBDOptimizeMaxErrorRepairRadius().c_str(), _optimizationMaxErrorRepairRadius,
 						originalMaxErrorLinkFrom, originalMaxErrorLinkTo);
+					nextLinkToRemove = link;
 				}
 				else
 				{
-					UWARN("Optimization error is still high (%f, on link %d->%d) after removing loop closure with highest error.",
-						subMaxGraphErrors.linearRatio, subMaxGraphErrors.linearLink.from(), subMaxGraphErrors.linearLink.to());
-					subMaxGraphErrors.linearLink = Link();
+					UWARN("Optimization error is still high (linear=%f on link %d->%d, angular=%f on link %d->%d) after removing loop closure with highest error.",
+						subMaxGraphErrors.linearRatio, subMaxGraphErrors.linearLink.from(), subMaxGraphErrors.linearLink.to(),
+						subMaxGraphErrors.angularRatio, subMaxGraphErrors.angularLink.from(), subMaxGraphErrors.angularLink.to());
 				}
 			}
 			else
 			{
-				UWARN("Optimization error is lower (%f, on link %d->%d) after removing loop "
+				UWARN("Optimization error is lower (linear=%f, angular=%f) after removing loop "
 					"closure with highest error. We will remove the old link (%d->%d collaterals=%ld) and accept the new one.",
-					subMaxGraphErrors.linearRatio, subMaxGraphErrors.linearLink.from(), subMaxGraphErrors.linearLink.to(),
+					subMaxGraphErrors.linearRatio, subMaxGraphErrors.angularRatio,
 					removedLinks.front().first, removedLinks.front().second,
 					removedLinks.size()-1);
 
@@ -5676,7 +6228,7 @@ std::list<std::pair<int, int> > Rtabmap::repairGraph(
 
 void Rtabmap::adjustLikelihood(std::map<int, float> & likelihood) const
 {
-	ULOGGER_DEBUG("likelihood.size()=%d", likelihood.size());
+	ULOGGER_DEBUG("likelihood.size()=%d", (int)likelihood.size());
 	UTimer timer;
 	timer.start();
 	if(likelihood.size()==0)
@@ -5695,7 +6247,7 @@ void Rtabmap::adjustLikelihood(std::map<int, float> & likelihood) const
 			values.push_back(iter->second);
 		}
 	}
-	UDEBUG("values.size=%d", values.size());
+	UDEBUG("values.size=%d", (int)values.size());
 
 	float mean = uMean(values);
 	float stdDev = std::sqrt(uVariance(values, mean));
@@ -5872,6 +6424,11 @@ Signature Rtabmap::getSignatureCopy(int id, bool images, bool scan, bool userDat
 				s.sensorData().setGlobalDescriptors(globalDescriptors);
 			}
 		}
+		if(!withGlobalDescriptors)
+		{
+			// Node data taken from memory comes with its global descriptors.
+			s.sensorData().clearGlobalDescriptors();
+		}
 		if(velocity.size()==6)
 		{
 			s.setVelocity(velocity[0], velocity[1], velocity[2], velocity[3], velocity[4], velocity[5]);
@@ -5955,7 +6512,7 @@ void Rtabmap::getGraph(
 			}
 		}
 	}
-	else if(_memory && (_memory->getStMem().size() || _memory->getWorkingMem().size() > 1))
+	else if(_memory && (_memory->getStMem().size() || _memory->getWorkingMemSize(!global) > 0))
 	{
 		UERROR("Last working signature is null!?");
 	}
@@ -6017,7 +6574,14 @@ int Rtabmap::detectMoreLoopClosures(
 		bool interSession,
 		const ProgressState * processState,
 		float clusterRadiusMin,
-		int toFromMapId)
+		int toFromMapId,
+		int fromNodeId,
+		int toNodeId,
+		bool keepLoopClosuresOnCancel,
+		int threads,
+		bool dryRun,
+		int cacheSizeMB,
+		std::list<Link> * loopClosures)
 {
 	UDEBUG("");
 	UASSERT(iterations>0);
@@ -6037,11 +6601,12 @@ int Rtabmap::detectMoreLoopClosures(
 		UERROR("Intra and/or inter session argument should be true.");
 		return -1;
 	}
+	if(fromNodeId > 0 && toNodeId > 0 && fromNodeId > toNodeId)
+	{
+		UERROR("fromNodeId (%d) should be lower or equal to toNodeId (%d).", fromNodeId, toNodeId);
+		return -1;
+	}
 
-	std::list<Link> loopClosuresAdded;
-	std::multimap<int, int> checkedLoopClosures;
-
-	std::map<int, Transform> posesToCheckLoopClosures;
 	std::map<int, Transform> poses;
 	std::multimap<int, Link> links;
 	this->getGraph(poses, links, true, true);
@@ -6059,336 +6624,370 @@ int Rtabmap::detectMoreLoopClosures(
 		EnvSensors srs;
 		if(_memory->getNodeInfo(iter->first, odom, mapId, weight, l, s, gt, v, gps, srs, true) && weight >= 0)
 		{
-			posesToCheckLoopClosures.insert(*iter);
 			mapIds.insert(std::make_pair(iter->first, mapId));
 		}
 	}
 
-	for(int n=0; n<iterations; ++n)
+	LoopClosureLocalSearch::CandidateOptions options;
+	options.clusterRadiusMax = clusterRadiusMax;
+	options.clusterRadiusMin = clusterRadiusMin;
+	options.clusterAngle = clusterAngle;
+	options.intraSession = intraSession;
+	options.interSession = interSession;
+	options.toFromMapId = toFromMapId;
+	options.fromNodeId = fromNodeId;
+	options.toNodeId = toNodeId;
+	LoopClosureLocalSearch search(
+			_parameters,
+			options,
+			[this](int id, bool withScan, bool withWords) {
+				return getSignatureCopy(id, false, withScan, false, false, withWords, false);
+			},
+			[this](Signature & from, Signature & to, const Transform & guess, RegistrationInfo * info) {
+				return _memory->computeTransform(from, to, guess, info);
+			},
+			threads,
+			cacheSizeMB);
+	search.setCustomInformationCallback([this](const cv::Mat & covariance) {
+		return getInformation(covariance);
+	});
+	// Ignore the nodes close to each other in the graph (in the same STM)
+	const int stmSize = _memory->getMaxStMemSize();
+	bool neighborsBetweenSessions = false;
+	int mergedNeighborLinks = 0;
+	int lastFrom = 0;
+	std::map<int, int> lastFromNeighbors;
+	int filterInput = 0;
+	int filterKept = 0;
+	if(stmSize > 1)
 	{
-		UINFO("Looking for more loop closures, clustering poses... (iteration=%d/%d, radius=%f m angle=%f rad)",
-				n+1, iterations, clusterRadiusMax, clusterAngle);
-
-		std::multimap<int, int> clusters = graph::radiusPosesClustering(
-				posesToCheckLoopClosures,
-				clusterRadiusMax,
-				clusterAngle);
-
-		UINFO("Looking for more loop closures: clustering poses... found %ld clusters.", clusters.size());
-
-		if(toFromMapId >=0)
+		// kNeighbor links don't connect different sessions, but the merged
+		// neighbor links of a reduced graph can: the clusters between sessions
+		// can then be too close in the graph.
+		for(std::multimap<int, Link>::const_iterator iter=links.begin(); iter!=links.end(); ++iter)
 		{
-			size_t clustersBefore = clusters.size();
-			for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!=clusters.end();)
+			if(iter->second.type() == Link::kNeighborMerged)
 			{
-				int mapId = uValue(mapIds, iter->first, 0);
-				if(mapId != toFromMapId)
+				++mergedNeighborLinks;
+				neighborsBetweenSessions = neighborsBetweenSessions ||
+						_memory->getMapId(iter->second.from(), true) != _memory->getMapId(iter->second.to(), true);
+			}
+		}
+		search.setCustomCandidateFilterCallback([&](int from, int to) {
+				++filterInput;
+				if(abs(from - to) < stmSize)
 				{
-					iter = clusters.erase(iter);
+					return false;
 				}
-				else {
-					++iter;
-				}
-			}
-			UINFO("Looking for more loop closures: filtered %ld/%ld clusters for map session %d.", clustersBefore-clusters.size(), clustersBefore, toFromMapId);
-			if(clusters.empty())
-			{
-				UERROR("No clusters belong to mapId %d, aborting.", toFromMapId);
-				break;
-			}
-		}
-
-		if(_memory->getMaxStMemSize() > 1)
-		{
-			size_t clustersBefore = clusters.size();
-			for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!=clusters.end();)
-			{
-				if(abs(iter->first - iter->second) < _memory->getMaxStMemSize())
+				if(!neighborsBetweenSessions && uValue(mapIds, from, -1) != uValue(mapIds, to, -1))
 				{
-					iter = clusters.erase(iter);
+					// No neighbor links between sessions: no path between them below
+					++filterKept;
+					return true;
 				}
-				else
+				if(from != lastFrom)
 				{
-					// compute path to know how far we are in terms of graph length
-					std::map<int, int> ids = _memory->getNeighborsId(iter->first, _memory->getMaxStMemSize(), -1, true, true, true);
-					if(ids.find(iter->second) != ids.end())
-					{
-						iter = clusters.erase(iter);
-					}
-					else
-					{
-						++iter;
-					}
+					// compute path to know how far we are in terms of graph length (the
+					// clusters are sorted by their first node, so it is done once per node)
+					lastFrom = from;
+					lastFromNeighbors = _memory->getNeighborsId(from, stmSize, -1, true, true, true);
 				}
-			}
-			UINFO("Looking for more loop closures: filtered %ld/%ld clusters for too close nodes (below %s=%d).",
-				clustersBefore-clusters.size(), clustersBefore, Parameters::kMemSTMSize().c_str(), _memory->getMaxStMemSize());
-		}
-
-		int i=0;
-		std::set<int> addedLinks;
-		for(std::multimap<int, int>::iterator iter=clusters.begin(); iter!= clusters.end(); ++iter, ++i)
+				bool keep = lastFromNeighbors.find(to) == lastFromNeighbors.end();
+				filterKept += keep?1:0;
+				return keep;
+			},
+			uFormat("too close nodes (below %s=%d)", Parameters::kMemSTMSize().c_str(), stmSize));
+	}
+	std::list<Link> loopClosuresAdded;
+	int detected = search.detect(poses, links, mapIds, iterations, processState, loopClosuresAdded, poses);
+	if(filterInput > 0 && filterKept < filterInput*0.05 && mergedNeighborLinks > 0)
+	{
+		UWARN("Only %d/%d candidate clusters were kept (less than 5%%), the others filtered as too close "
+			  "nodes (below %s=%d). The graph is reduced: its %d merged neighbor links count as one node "
+			  "each, linking nodes far apart in time. Set a lower %s (e.g., 5, or 1 to disable this filter) "
+			  "to keep more candidates.",
+			  filterKept, filterInput, Parameters::kMemSTMSize().c_str(), stmSize, mergedNeighborLinks, Parameters::kMemSTMSize().c_str());
+	}
+	if(detected < 0)
+	{
+		return -1;
+	}
+	if(search.canceled())
+	{
+		if(!keepLoopClosuresOnCancel)
 		{
-			if(processState && processState->isCanceled())
-			{
-				return -1;
-				break;
-			}
-
-			int from = iter->first;
-			int to = iter->second;
-			if(from > to)
-			{
-				from = iter->second;
-				to = iter->first;
-			}
-
-			int mapIdFrom = uValue(mapIds, from, 0);
-			int mapIdTo = uValue(mapIds, to, 0);
-
-			if((interSession && mapIdFrom != mapIdTo) ||
-			   (intraSession && mapIdFrom == mapIdTo))
-			{
-
-				bool alreadyChecked = false;
-				for(std::multimap<int, int>::iterator jter = checkedLoopClosures.lower_bound(from);
-					!alreadyChecked && jter!=checkedLoopClosures.end() && jter->first == from;
-					++jter)
-				{
-					if(to == jter->second)
-					{
-						alreadyChecked = true;
-					}
-				}
-
-				if(!alreadyChecked)
-				{
-					// only add new links and one per cluster per iteration
-					if(addedLinks.find(from) == addedLinks.end() &&
-					   addedLinks.find(to) == addedLinks.end() &&
-					   rtabmap::graph::findLink(links, from, to) == links.end())
-					{
-						// Reverify if in the bounds with the current optimized graph
-						Transform delta = poses.at(from).inverse() * poses.at(to);
-						if(delta.getNorm() < clusterRadiusMax &&
-						   delta.getNorm() >= clusterRadiusMin)
-						{
-							checkedLoopClosures.insert(std::make_pair(from, to));
-
-							Signature fromS = getSignatureCopy(from, false, true, false, false, true, false);
-							Signature toS = getSignatureCopy(to, false, true, false, false, true, false);
-							UASSERT(fromS.getWeight()>=0);
-							UASSERT(toS.getWeight()>=0);
-
-							Transform guess;
-							if(_proximityBySpace && uContains(poses, from) && uContains(poses, to))
-							{
-								guess = poses.at(from).inverse() * poses.at(to);
-							}
-
-							RegistrationInfo info;
-							// use signatures instead of IDs because some signatures may not be in WM
-							Transform t = _memory->computeTransform(fromS, toS, guess, &info);
-
-							if(!t.isNull())
-							{
-								bool updateConstraints = true;
-
-								//optimize the graph to see if the new constraint is globally valid
-
-								int fromId = from;
-								int mapId = fromS.mapId();
-								// use first node of the map containing from
-								for(std::map<int, Transform>::iterator ster=posesToCheckLoopClosures.begin(); ster!=posesToCheckLoopClosures.end(); ++ster)
-								{
-									if(uValue(mapIds, ster->first, 0) == mapId)
-									{
-										fromId = ster->first;
-										break;
-									}
-								}
-								std::multimap<int, Link> linksIn = links;
-								linksIn.insert(std::make_pair(from, Link(from, to, Link::kUserClosure, t, getInformation(info.covariance))));
-								graph::MaxGraphErrors maxGraphErrors;
-								std::map<int, Transform> optimizedPoses;
-								std::multimap<int, Link> linksOut;
-								UASSERT(poses.find(fromId) != poses.end());
-								UASSERT_MSG(poses.find(from) != poses.end(), uFormat("id=%d poses=%d links=%d", from, (int)poses.size(), (int)links.size()).c_str());
-								UASSERT_MSG(poses.find(to) != poses.end(), uFormat("id=%d poses=%d links=%d", to, (int)poses.size(), (int)links.size()).c_str());
-								_graphOptimizer->getConnectedGraph(fromId, poses, linksIn, optimizedPoses, linksOut);
-								UASSERT(optimizedPoses.find(fromId) != optimizedPoses.end());
-								UASSERT_MSG(optimizedPoses.find(from) != optimizedPoses.end(), uFormat("id=%d poses=%d links=%d", from, (int)optimizedPoses.size(), (int)linksOut.size()).c_str());
-								UASSERT_MSG(optimizedPoses.find(to) != optimizedPoses.end(), uFormat("id=%d poses=%d links=%d", to, (int)optimizedPoses.size(), (int)linksOut.size()).c_str());
-								UASSERT(graph::findLink(linksOut, from, to) != linksOut.end());
-								optimizedPoses = _graphOptimizer->optimize(fromId, optimizedPoses, linksOut);
-								std::string msg;
-								if(optimizedPoses.size())
-								{
-									maxGraphErrors = graph::computeMaxGraphErrors(
-											optimizedPoses,
-											linksOut);
-									if(maxGraphErrors.linearLink.isValid())
-									{
-										UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
-										if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
-										{
-											msg = uFormat("Rejecting edge %d->%d because "
-														"graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
-														"\"%s\" is %f.",
-														from,
-														to,
-														maxGraphErrors.linear,
-														maxGraphErrors.linearLink.from(),
-														maxGraphErrors.linearLink.to(),
-														maxGraphErrors.linearRatio,
-														sqrt(maxGraphErrors.linearLink.transVariance()),
-														Parameters::kRGBDOptimizeMaxError().c_str(),
-														_optimizationMaxError);
-										}
-										else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !_graphOptimizer->isRobust())
-										{
-											UERROR("Huge optimization error detected!"
-													"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-													"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-													maxGraphErrors.linearRatio,
-													maxGraphErrors.linearLink.from(),
-													maxGraphErrors.linearLink.to(),
-													maxGraphErrors.linearLink.type(),
-													maxGraphErrors.linear,
-													sqrt(maxGraphErrors.linearLink.transVariance()),
-													Parameters::kRGBDOptimizeMaxError().c_str());
-										}
-									}
-									else if(maxGraphErrors.angularLink.isValid())
-									{
-										UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
-										if(_optimizationMaxError > 0.0f && maxGraphErrors.angularRatio > _optimizationMaxError)
-										{
-											msg = uFormat("Rejecting edge %d->%d because "
-														"graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
-														"\"%s\" is %f m.",
-														from,
-														to,
-														maxGraphErrors.angular*180.0f/M_PI,
-														maxGraphErrors.angularLink.from(),
-														maxGraphErrors.angularLink.to(),
-														maxGraphErrors.angularRatio,
-														sqrt(maxGraphErrors.angularLink.rotVariance()),
-														Parameters::kRGBDOptimizeMaxError().c_str(),
-														_optimizationMaxError);
-										}
-										else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !_graphOptimizer->isRobust())
-										{
-											UERROR("Huge optimization error detected!"
-													"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-													"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-													maxGraphErrors.angularRatio,
-													maxGraphErrors.angularLink.from(),
-													maxGraphErrors.angularLink.to(),
-													maxGraphErrors.angularLink.type(),
-													maxGraphErrors.angular*180.0f/CV_PI,
-													sqrt(maxGraphErrors.angularLink.rotVariance()),
-													Parameters::kRGBDOptimizeMaxError().c_str());
-										}
-									}
-								}
-								else
-								{
-									msg = uFormat("Rejecting edge %d->%d because graph optimization has failed!",
-												from,
-												to);
-								}
-								if(!msg.empty())
-								{
-									UWARN("%s", msg.c_str());
-									updateConstraints = false;
-								}
-								else
-								{
-									poses = optimizedPoses;
-								}
-
-								if(updateConstraints)
-								{
-									addedLinks.insert(from);
-									addedLinks.insert(to);
-									cv::Mat inf = getInformation(info.covariance);
-									links.insert(std::make_pair(from, Link(from, to, Link::kUserClosure, t, inf)));
-									loopClosuresAdded.push_back(Link(from, to, Link::kUserClosure, t, inf));
-									std::string msg = uFormat("Iteration %d/%d: Added loop closure %d->%d! (%d/%d)", n+1, iterations, from, to, i+1, (int)clusters.size());
-									UINFO(msg.c_str());
-
-									if(processState)
-									{
-										UINFO(msg.c_str());
-										if(!processState->callback(msg))
-										{
-											return -1;
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-
-		if(processState)
-		{
-			std::string msg = uFormat("Iteration %d/%d: Detected %d total loop closures!", n+1, iterations, (int)addedLinks.size()/2);
-			UINFO(msg.c_str());
-			if(!processState->callback(msg))
-			{
-				return -1;
-			}
-		}
-		else
-		{
-			UINFO("Iteration %d/%d: Detected %d total loop closures!", n+1, iterations, (int)addedLinks.size()/2);
-		}
-
-		if(addedLinks.size() == 0)
-		{
-			break;
-		}
-
-		UINFO("Optimizing graph with new links (%d nodes, %d constraints)...",
-				(int)poses.size(), (int)links.size());
-		int fromId = _optimizeFromGraphEnd?poses.rbegin()->first:poses.begin()->first;
-		poses = _graphOptimizer->optimize(fromId, poses, links, 0);
-		if(poses.size() == 0)
-		{
-			UERROR("Optimization failed! Rejecting all loop closures...");
-			loopClosuresAdded.clear();
+			UWARN("Detection canceled, the %d loop closures detected are not kept.", (int)loopClosuresAdded.size());
 			return -1;
 		}
-		UINFO("Optimizing graph with new links... done!");
+		UWARN("Detection canceled, keeping the %d loop closures detected so far.", (int)loopClosuresAdded.size());
 	}
-	UINFO("Total added %d loop closures.", (int)loopClosuresAdded.size());
+
+	if(dryRun)
+	{
+		UINFO("Dry run: the %d loop closures are not added to the map.", (int)loopClosuresAdded.size());
+		if(loopClosures)
+		{
+			*loopClosures = loopClosuresAdded;
+		}
+		return (int)loopClosuresAdded.size();
+	}
+
+	if(loopClosures)
+	{
+		*loopClosures = loopClosuresAdded;
+	}
 
 	if(loopClosuresAdded.size())
 	{
-		for(std::list<Link>::iterator iter=loopClosuresAdded.begin(); iter!=loopClosuresAdded.end(); ++iter)
-		{
-			_memory->addLink(*iter, true);
-		}
-		// Update optimized poses
-		for(std::map<int, Transform>::iterator iter=_optimizedPoses.begin(); iter!=_optimizedPoses.end(); ++iter)
-		{
-			std::map<int, Transform>::iterator jter = poses.find(iter->first);
-			if(jter != poses.end())
-			{
-				iter->second = jter->second;
-			}
-		}
-		std::map<int, Transform> tmp;
-		// Update also the links if some have been added in WM
-		_memory->getMetricConstraints(uKeysSet(_optimizedPoses), tmp, _constraints, false);
-		// This will force rtabmap_ros to regenerate the global occupancy grid if there was one
-		_memory->save2DMap(cv::Mat(), 0, 0, 0);
+		// Use the global optimization above as guess
+		addLoopClosuresToMap(loopClosuresAdded, poses);
 	}
 	return (int)loopClosuresAdded.size();
+}
+
+int Rtabmap::addLoopClosures(const std::list<Link> & loopClosuresIn)
+{
+	if(!_rgbdSlamMode || !_memory)
+	{
+		UERROR("Loop closures can be added only in RGB-D SLAM mode.");
+		return -1;
+	}
+	if(_memory->isReadOnly())
+	{
+		UERROR("Loop closures cannot be added in localization mode with %s=true (the database is read-only).",
+				Parameters::kMemLocalizationReadOnly().c_str());
+		return -1;
+	}
+
+	// Only nodes of the map: in memory (in localization mode, the temporary
+	// localization nodes are removed from memory after each update), or in LTM
+	// but not deleted (e.g., localization data saved with Mem/LocalizationDataSaved).
+	for(std::list<Link>::const_iterator iter=loopClosuresIn.begin(); iter!=loopClosuresIn.end(); ++iter)
+	{
+		int ids[2] = {iter->from(), iter->to()};
+		for(int i=0; i<2; ++i)
+		{
+			bool isMapNode = ids[i] > 0 && _memory->getSignature(ids[i]) != 0;
+			if(!isMapNode && ids[i] > 0)
+			{
+				Transform odomPose, groundTruth;
+				int mapId = 0, weight = 0;
+				std::string label;
+				double stamp = 0.0;
+				std::vector<float> velocity;
+				GPS gps;
+				EnvSensors sensors;
+				isMapNode = _memory->getNodeInfo(ids[i], odomPose, mapId, weight, label, stamp, groundTruth, velocity, gps, sensors, true) &&
+						weight != -9; // deleted
+			}
+			if(!isMapNode)
+			{
+				UERROR("Loop closure %d->%d: node %d is not a node of the map, no loop closures added.",
+						iter->from(), iter->to(), ids[i]);
+				return -1;
+			}
+		}
+	}
+
+	// Ignore virtual links, duplicates (same nodes in either direction), and
+	// links between nodes already linked
+	std::list<Link> loopClosures;
+	std::set<std::pair<int, int> > pairs;
+	for(std::list<Link>::const_iterator iter=loopClosuresIn.begin(); iter!=loopClosuresIn.end(); ++iter)
+	{
+		std::pair<int, int> pair(std::min(iter->from(), iter->to()), std::max(iter->from(), iter->to()));
+		if(iter->type() == Link::kVirtualClosure)
+		{
+			UWARN("Loop closure %d->%d: virtual links are temporary, ignored.", iter->from(), iter->to());
+		}
+		else if(!pairs.insert(pair).second)
+		{
+			UWARN("Loop closure %d->%d: duplicate of a previous link between the same nodes, ignored.", iter->from(), iter->to());
+		}
+		else if(uContains(_memory->getLinks(iter->from(), true), iter->to()))
+		{
+			UWARN("Loop closure %d->%d: nodes are already linked, ignored.", iter->from(), iter->to());
+		}
+		else
+		{
+			loopClosures.push_back(*iter);
+		}
+	}
+	if(loopClosures.empty())
+	{
+		return 0;
+	}
+
+	// Validate the loop closures before adding them (links to nodes in LTM are
+	// saved directly in the database): optimize the graph with them, and check
+	// its errors. If they all link nodes of the current local optimized graph,
+	// that graph is enough, otherwise the global graph is used.
+	// In localization mode, the local optimized graph can include the temporary
+	// localization node (not in memory anymore): validate without it.
+	std::map<int, Transform> localPoses;
+	for(std::map<int, Transform>::const_iterator iter=_optimizedPoses.begin(); iter!=_optimizedPoses.end(); ++iter)
+	{
+		if(iter->first < 0 || _memory->getSignature(iter->first) != 0) // landmarks or nodes
+		{
+			localPoses.insert(*iter);
+		}
+	}
+	bool inLocalGraph = true;
+	for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end() && inLocalGraph; ++iter)
+	{
+		inLocalGraph = uContains(localPoses, iter->from()) && uContains(localPoses, iter->to());
+	}
+	std::map<int, Transform> poses;
+	std::multimap<int, Link> links;
+	std::map<int, Transform> guess; // optimized poses to start from
+	if(inLocalGraph)
+	{
+		poses = localPoses;
+		for(std::multimap<int, Link>::const_iterator iter=_constraints.begin(); iter!=_constraints.end(); ++iter)
+		{
+			if(uContains(poses, iter->second.from()) && uContains(poses, iter->second.to()))
+			{
+				links.insert(*iter);
+			}
+		}
+		guess = poses;
+	}
+	else
+	{
+		// Global graph: the nodes connected to the last node
+		this->getGraph(poses, links, true, true);
+		guess = poses;
+		// The new links may connect other maps not linked to it (e.g., an old
+		// session in LTM): add their graph from the memory/database
+		for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end(); ++iter)
+		{
+			int ids[2] = {iter->from(), iter->to()};
+			for(int i=0; i<2; ++i)
+			{
+				if(!uContains(poses, ids[i]) && _memory->getSignature(ids[i]) == 0 && !_memory->isInLTM(ids[i]))
+				{
+					continue; // unknown node, rejected below
+				}
+				if(!uContains(poses, ids[i]))
+				{
+					std::map<int, int> neighbors = _memory->getNeighborsId(ids[i], 0, -1, true);
+					std::map<int, Transform> otherPoses;
+					std::multimap<int, Link> otherLinks;
+					_memory->getMetricConstraints(uKeysSet(neighbors), otherPoses, otherLinks, true);
+					UDEBUG("Loop closure %d->%d: added %d nodes connected to %d to the global graph",
+							iter->from(), iter->to(), (int)otherPoses.size(), ids[i]);
+					poses.insert(otherPoses.begin(), otherPoses.end());
+					links.insert(otherLinks.begin(), otherLinks.end());
+				}
+			}
+		}
+	}
+	for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end(); ++iter)
+	{
+		if(!uContains(poses, iter->from()) || !uContains(poses, iter->to()))
+		{
+			UERROR("Loop closure %d->%d: node(s) not in the %s graph, no loop closures added.",
+					iter->from(), iter->to(), inLocalGraph?"local":"global");
+			return -1;
+		}
+		links.insert(std::make_pair(iter->from(), *iter));
+	}
+	if(poses.lower_bound(1) == poses.end())
+	{
+		UERROR("No nodes in the graph, no loop closures added.");
+		return -1;
+	}
+	// Root in the current optimized graph (if any), so that the poses of the
+	// other maps linked by the new links are chained in its frame, the same as
+	// the optimized poses used below as guess.
+	const std::map<int, Transform> & rootPoses = guess.lower_bound(1) != guess.end()?guess:poses;
+	int rootId = _optimizeFromGraphEnd?rootPoses.rbegin()->first:rootPoses.lower_bound(1)->first;
+	std::map<int, Transform> optimizedPoses;
+	std::multimap<int, Link> linksOut;
+	_graphOptimizer->getConnectedGraph(rootId, poses, links, optimizedPoses, linksOut);
+	// Start from the current optimized graph instead of the poses chained from the links
+	for(std::map<int, Transform>::iterator iter=optimizedPoses.begin(); iter!=optimizedPoses.end(); ++iter)
+	{
+		std::map<int, Transform>::const_iterator jter = guess.find(iter->first);
+		if(jter != guess.end())
+		{
+			iter->second = jter->second;
+		}
+	}
+	for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end(); ++iter)
+	{
+		if(graph::findLink(linksOut, iter->from(), iter->to()) == linksOut.end())
+		{
+			UERROR("Loop closure %d->%d is not connected to the %s graph (root %d), no loop closures added.",
+					iter->from(), iter->to(), inLocalGraph?"local":"global", rootId);
+			return -1;
+		}
+	}
+	optimizedPoses = _graphOptimizer->optimize(rootId, optimizedPoses, linksOut);
+	std::string rejection = optimizedPoses.empty()?"graph optimization has failed!":graph::checkMaxGraphErrors(optimizedPoses, linksOut, _optimizationMaxError, _graphOptimizer->isRobust(), _graphOptimizer->isSlam2d());
+	if(!rejection.empty())
+	{
+		UERROR("Validating the %d loop closures with the %s graph: %s No loop closures added.",
+				(int)loopClosures.size(), inLocalGraph?"local":"global", rejection.c_str());
+		return -1;
+	}
+	return addLoopClosuresToMap(loopClosures, optimizedPoses);
+}
+
+int Rtabmap::addLoopClosuresToMap(const std::list<Link> & loopClosures, const std::map<int, Transform> & guessPoses)
+{
+	int added = 0;
+	for(std::list<Link>::const_iterator iter=loopClosures.begin(); iter!=loopClosures.end(); ++iter)
+	{
+		if(_memory->addLink(*iter, true))
+		{
+			++added;
+		}
+		else
+		{
+			UERROR("Failed to add loop closure %d->%d.", iter->from(), iter->to());
+		}
+	}
+	// Update optimized poses. The new links may connect to the local graph
+	// nodes in WM that were not (e.g., linked to it only through nodes in
+	// LTM), so recompute the local graph (nodes in WM connected to the last
+	// node) like after a detected loop closure.
+	const Signature * lastSignature = _memory->getLastWorkingSignature(true);
+	if(lastSignature)
+	{
+		std::map<int, Transform> localPoses = guessPoses;
+		std::multimap<int, Link> localLinks;
+		cv::Mat covariance;
+		this->optimizeCurrentMap(lastSignature->id(), false, localPoses, covariance, &localLinks);
+		// Make sure the optimization didn't converge to a wrong solution
+		// (e.g., a local minimum), as this graph is the one saved.
+		std::string rejection = localPoses.empty()?"":graph::checkMaxGraphErrors(localPoses, localLinks, _optimizationMaxError, _graphOptimizer->isRobust(), _graphOptimizer->isSlam2d());
+		if(localPoses.empty())
+		{
+			UERROR("Optimization of the local graph failed! Keeping the previous one.");
+		}
+		else if(!rejection.empty())
+		{
+			UERROR("Optimization of the local graph with the new loop closures: %s Keeping the previous "
+				   "optimized graph (the loop closures are added, but not in the optimized graph until "
+				   "the next optimization).", rejection.c_str());
+		}
+		else
+		{
+			_optimizedPoses = localPoses;
+			updatePreviousMapsOptimizedPoses();
+			if(_memory->isIncremental() && !_optimizeFromGraphEnd)
+			{
+				_mapCorrection = _optimizedPoses.rbegin()->second * _memory->getSignature(_optimizedPoses.rbegin()->first)->getPose().inverse();
+			}
+		}
+	}
+	std::map<int, Transform> tmp;
+	// Update also the links if some have been added in WM
+	_memory->getMetricConstraints(uKeysSet(_optimizedPoses), tmp, _constraints, false);
+	// This will force rtabmap_ros to regenerate the global occupancy grid if there was one
+	_memory->save2DMap(cv::Mat(), 0, 0, 0);
+	return added;
 }
 
 bool Rtabmap::globalBundleAdjustment(
@@ -6400,17 +6999,17 @@ bool Rtabmap::globalBundleAdjustment(
 	if(!_optimizedPoses.empty() && !_constraints.empty())
 	{
 		int iterations = Parameters::defaultOptimizerIterations();
-		float pixelVariance = Parameters::defaultg2oPixelVariance();
+		float pixelVariance = Parameters::defaultOptimizerPixelVariance();
 		ParametersMap params = _parameters;
 		Parameters::parse(params, Parameters::kOptimizerIterations(), iterations);
-		Parameters::parse(params, Parameters::kg2oPixelVariance(), pixelVariance);
+		Parameters::parse(params, Parameters::kOptimizerPixelVariance(), pixelVariance);
 		if(iterations > 0)
 		{
 			uInsert(params, ParametersPair(Parameters::kOptimizerIterations(), uNumber2Str(iterations)));
 		}
 		if(pixelVariance > 0.0f)
 		{
-			uInsert(params, ParametersPair(Parameters::kg2oPixelVariance(), uNumber2Str(pixelVariance)));
+			uInsert(params, ParametersPair(Parameters::kOptimizerPixelVariance(), uNumber2Str(pixelVariance)));
 		}
 
 		std::map<int, Signature> signatures;
@@ -6588,76 +7187,12 @@ bool Rtabmap::addLink(const Link & link)
 		{
 			msg = uFormat("Rejecting edge %d->%d because graph optimization has failed!", link.from(), link.to());
 		}
-		else
+		else if(_graphOptimizer->iterations() > 0) // the errors of a graph not optimized are not meaningful (like in process())
 		{
-			graph::MaxGraphErrors maxGraphErrors;
-
-			maxGraphErrors = graph::computeMaxGraphErrors(
-					poses,
-					links);
-			if(maxGraphErrors.linearLink.isValid())
+			std::string rejection = graph::checkMaxGraphErrors(poses, links, _optimizationMaxError, _graphOptimizer->isRobust(), _graphOptimizer->isSlam2d());
+			if(!rejection.empty())
 			{
-				UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
-				if(_optimizationMaxError > 0.0f && maxGraphErrors.linearRatio > _optimizationMaxError)
-				{
-					msg = uFormat("Rejecting edge %d->%d because "
-							  "graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
-							  "\"%s\" is %f.",
-							  link.from(),
-							  link.to(),
-							  maxGraphErrors.linear,
-							  maxGraphErrors.linearLink.from(),
-							  maxGraphErrors.linearLink.to(),
-							  maxGraphErrors.linearRatio,
-							  sqrt(maxGraphErrors.linearLink.transVariance()),
-							  Parameters::kRGBDOptimizeMaxError().c_str(),
-							  _optimizationMaxError);
-				}
-				else if(_optimizationMaxError == 0.0f && maxGraphErrors.linearRatio>100 && !_graphOptimizer->isRobust())
-				{
-					UERROR("Huge optimization error detected!"
-							"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-							"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-							maxGraphErrors.linearRatio,
-							maxGraphErrors.linearLink.from(),
-							maxGraphErrors.linearLink.to(),
-							maxGraphErrors.linearLink.type(),
-							maxGraphErrors.linear,
-							sqrt(maxGraphErrors.linearLink.transVariance()),
-							Parameters::kRGBDOptimizeMaxError().c_str());
-				}
-			}
-			else if(maxGraphErrors.angularLink.isValid())
-			{
-				UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
-				if(_optimizationMaxError > 0.0f && maxGraphErrors.angularRatio > _optimizationMaxError)
-				{
-					msg = uFormat("Rejecting edge %d->%d because "
-							  "graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
-							  "\"%s\" is %f m.",
-							  link.from(),
-							  link.to(),
-							  maxGraphErrors.angular*180.0f/M_PI,
-							  maxGraphErrors.angularLink.from(),
-							  maxGraphErrors.angularLink.to(),
-							  maxGraphErrors.angularRatio,
-							  sqrt(maxGraphErrors.angularLink.rotVariance()),
-							  Parameters::kRGBDOptimizeMaxError().c_str(),
-							  _optimizationMaxError);
-				}
-				else if(_optimizationMaxError == 0.0f && maxGraphErrors.angularRatio>100 && !_graphOptimizer->isRobust())
-				{
-					UERROR("Huge optimization error detected!"
-							"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f). You may consider "
-							"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
-							maxGraphErrors.angularRatio,
-							maxGraphErrors.angularLink.from(),
-							maxGraphErrors.angularLink.to(),
-							maxGraphErrors.angularLink.type(),
-							maxGraphErrors.angular*180.0f/CV_PI,
-							sqrt(maxGraphErrors.angularLink.rotVariance()),
-							Parameters::kRGBDOptimizeMaxError().c_str());
-				}
+				msg = uFormat("Rejecting edge %d->%d because %s", link.from(), link.to(), rejection.c_str());
 			}
 		}
 		if(!msg.empty())
@@ -6667,14 +7202,14 @@ bool Rtabmap::addLink(const Link & link)
 			return false;
 		}
 
-		// Update optimized poses
-		for(std::map<int, Transform>::iterator iter=_optimizedPoses.begin(); iter!=_optimizedPoses.end(); ++iter)
+		// Update optimized poses. Like after a detected loop closure, the local
+		// graph becomes the whole graph connected to the last node: a link to a
+		// session not yet in the local graph adds the nodes of that session.
+		_optimizedPoses = poses;
 		{
-			std::map<int, Transform>::iterator jter = poses.find(iter->first);
-			if(jter != poses.end())
-			{
-				iter->second = jter->second;
-			}
+			std::multimap<int, Link> newLinks;
+			newLinks.insert(std::make_pair(link.from(), link));
+			updatePreviousMapsOptimizedPoses(&newLinks);
 		}
 		if(!_optimizeFromGraphEnd)
 		{
@@ -6874,6 +7409,7 @@ bool Rtabmap::addLink(const Link & link)
 			Transform odomPose = _odomCachePoses.find(newestId)->second;
 			_mapCorrection = _lastLocalizationPose * odomPose.inverse();
 			_lastLocalizationNodeId = oldestId;
+			_localizationApplied = true;
 			return true;
 		}
 	}
@@ -6917,6 +7453,18 @@ void Rtabmap::addNodesToRepublish(const std::vector<int> & ids)
 	else //_publishLastSignatureData=false
 	{
 		UWARN("%s=false, so cannot republish the %d requested nodes.", Parameters::kRtabmapPublishLastSignature().c_str(), (int)ids.size());
+	}
+}
+
+void Rtabmap::setDummyDictionary(bool enabled)
+{
+	if(_memory && enabled) {
+		UERROR("Memory is already initialized, cannot set dummy dictionary. This "
+			"function can only be called after Rtabmap object is created, but "
+			"before init() is called.");
+	}
+	else {
+		_dummyDictionary = enabled;
 	}
 }
 
@@ -7010,6 +7558,33 @@ bool Rtabmap::computePath(int targetNode, bool global)
 			{
 				if(iter->first > 0)
 				{
+					// Skip intermediate nodes (weight==-1). They are not navigable
+					// waypoints and updateGoalIndex would otherwise abort the
+					// plan when it sees them. The poses of the remaining real
+					// nodes already account for cumulative transform through any
+					// intermediate chain (relative poses from graph::computePath).
+					int weight = 0;
+					const Signature * s = _memory->getSignature(iter->first);
+					if(s)
+					{
+						weight = s->getWeight();
+					}
+					else
+					{
+						// For nodes in LTM, fetch weight from the database.
+						Transform p, gt;
+						int mapId = 0;
+						std::string label;
+						double stamp = 0.0;
+						std::vector<float> vel;
+						GPS gps;
+						EnvSensors envs;
+						_memory->getNodeInfo(iter->first, p, mapId, weight, label, stamp, gt, vel, gps, envs, true);
+					}
+					if(weight == -1)
+					{
+						continue;
+					}
 					// just keep nodes in the path
 					_path[oi].first = iter->first;
 					_path[oi++].second = t * iter->second;
@@ -7283,17 +7858,13 @@ void Rtabmap::updateGoalIndex()
 	if( _memory && _path.size())
 	{
 		// remove all previous virtual links
-		bool hasIntermediateNodes = false;
 		for(unsigned int i=0; i<_pathCurrentIndex && i<_path.size(); ++i)
 		{
 			const Signature * s = _memory->getSignature(_path[i].first);
 			if(s)
 			{
+				UASSERT_MSG(s->getWeight() != -1, uFormat("path[%u] id=%d is intermediate; computePath should have filtered it", i, _path[i].first).c_str());
 				_memory->removeVirtualLinks(s->id());
-			}
-			if(s->getWeight() == -1)
-			{
-				hasIntermediateNodes = true;
 			}
 		}
 
@@ -7320,51 +7891,42 @@ void Rtabmap::updateGoalIndex()
 			}
 		}
 
-		// Make sure the next signatures on the path are linked together
+		// Make sure the next signatures on the path are linked together.
+		// Intermediate nodes have been filtered out of _path by computePath, so
+		// every entry is a real node here.
 		float distanceSoFar = 0.0f;
-		for(unsigned int i=_pathCurrentIndex+1;
-			i<_path.size() && !hasIntermediateNodes;
-			++i)
+		for(unsigned int i=_pathCurrentIndex+1; i<_path.size(); ++i)
 		{
-			if(i>0)
+			if(_localRadius > 0.0f)
 			{
-				if(_localRadius > 0.0f)
+				distanceSoFar += _path[i-1].second.getDistance(_path[i].second);
+			}
+
+			if(_path[i].first != _path[i-1].first)
+			{
+				const Signature * s = _memory->getSignature(_path[i].first);
+				if(s)
 				{
-					distanceSoFar += _path[i-1].second.getDistance(_path[i].second);
-				}
-				
-				if(_path[i].first != _path[i-1].first)
-				{
-					const Signature * s = _memory->getSignature(_path[i].first);
-					if(s)
+					UASSERT_MSG(s->getWeight() != -1, uFormat("path[%u] id=%d is intermediate; computePath should have filtered it", i, _path[i].first).c_str());
+					const Signature * sPrev = _memory->getSignature(_path[i-1].first);
+					if(sPrev)
 					{
-						if(s->getWeight() == -1)
-						{
-							hasIntermediateNodes = true;
-							break;
-						}
-						if(!s->hasLink(_path[i-1].first) && _memory->getSignature(_path[i-1].first) != 0)
-						{
-							Transform virtualLoop = _path[i].second.inverse() * _path[i-1].second;
-							_memory->addLink(Link(_path[i].first, _path[i-1].first, Link::kVirtualClosure, virtualLoop, cv::Mat::eye(6,6,CV_64FC1)*0.01)); // on the optimized path
-							UINFO("Added Virtual link between %d and %d", _path[i-1].first, _path[i].first);
-						}
+						UASSERT_MSG(sPrev->getWeight() != -1, uFormat("path[%u] id=%d is intermediate; computePath should have filtered it", i-1, _path[i-1].first).c_str());
+					}
+					if(!s->hasLink(_path[i-1].first) && sPrev != 0)
+					{
+						Transform virtualLoop = _path[i].second.inverse() * _path[i-1].second;
+						_memory->addLink(Link(_path[i].first, _path[i-1].first, Link::kVirtualClosure, virtualLoop, cv::Mat::eye(6,6,CV_64FC1)*0.01)); // on the optimized path
+						UINFO("Added Virtual link between %d and %d", _path[i-1].first, _path[i].first);
 					}
 				}
-
-				if(distanceSoFar > _localRadius)
-				{
-					UDEBUG("Farthest goal=%d : %f m", _path[i].first, distanceSoFar);
-					break;
-				}
 			}
-		}
 
-		if(hasIntermediateNodes)
-		{
-			UERROR("Cannot follow a path with a map containing intermediate nodes (not supported: don't use intermediate nodes if rtabmap's planner has to be used). Aborting current plan!");
-			this->clearPath(-1);
-			return;
+			if(distanceSoFar > _localRadius)
+			{
+				UDEBUG("Farthest goal=%d : %f m", _path[i].first, distanceSoFar);
+				break;
+			}
 		}
 
 		UDEBUG("current node = %d current goal = %d", _path[_pathCurrentIndex].first, _path[_pathGoalIndex].first);

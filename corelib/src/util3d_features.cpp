@@ -54,19 +54,6 @@ namespace util3d
 std::vector<cv::Point3f> generateKeypoints3DDepth(
 		const std::vector<cv::KeyPoint> & keypoints,
 		const cv::Mat & depth,
-		const CameraModel & cameraModel,
-		float minDepth,
-		float maxDepth)
-{
-	UASSERT(cameraModel.isValidForProjection());
-	std::vector<CameraModel> models;
-	models.push_back(cameraModel);
-	return generateKeypoints3DDepth(keypoints, depth, models, minDepth, maxDepth);
-}
-
-std::vector<cv::Point3f> generateKeypoints3DDepth(
-		const std::vector<cv::KeyPoint> & keypoints,
-		const cv::Mat & depth,
 		const std::vector<CameraModel> & cameraModels,
 		float minDepth,
 		float maxDepth)
@@ -117,6 +104,19 @@ std::vector<cv::Point3f> generateKeypoints3DDepth(
 		}
 	}
 	return keypoints3d;
+}
+
+std::vector<cv::Point3f> generateKeypoints3DDepth(
+		const std::vector<cv::KeyPoint> & keypoints,
+		const cv::Mat & depth,
+		const CameraModel & cameraModel,
+		float minDepth,
+		float maxDepth)
+{
+	UASSERT(cameraModel.isValidForProjection());
+	std::vector<CameraModel> models;
+	models.push_back(cameraModel);
+	return generateKeypoints3DDepth(keypoints, depth, models, minDepth, maxDepth);
 }
 
 std::vector<cv::Point3f> generateKeypoints3DDisparity(
@@ -202,10 +202,6 @@ std::vector<cv::Point3f> generateKeypoints3DStereo(
 	return keypoints3d;
 }
 
-// cameraTransform, from ref to next
-// return 3D points in ref referential
-// If cameraTransform is not null, it will be used for triangulation instead of the camera transform computed by epipolar geometry
-// when refGuess3D is passed and cameraTransform is null, scale will be estimated, returning scaled cloud and camera transform
 std::map<int, cv::Point3f> generateWords3DMono(
 		const std::map<int, cv::KeyPoint> & refWords,
 		const std::map<int, cv::KeyPoint> & nextWords,
@@ -218,7 +214,47 @@ std::map<int, cv::Point3f> generateWords3DMono(
 		double * varianceOut,
 		std::vector<int> * matchesOut)
 {
-	UASSERT(cameraModel.isValidForProjection());
+	return generateWords3DMono(
+			refWords,
+			nextWords,
+			cameraModel,
+			cameraModel,
+			cameraTransform,
+			ransacReprojThreshold,
+			ransacConfidence,
+			varianceMedianRatio,
+			refGuess3D,
+			varianceOut,
+			matchesOut);
+}
+
+// cameraTransform, from ref to next (pose of the next base frame in the ref base frame)
+// return 3D points in ref referential
+// If cameraTransform is not null, it will be used for triangulation instead of the camera transform computed by epipolar geometry
+// when refGuess3D is passed and cameraTransform is null, scale will be estimated, returning scaled cloud and camera transform
+std::map<int, cv::Point3f> generateWords3DMono(
+		const std::map<int, cv::KeyPoint> & refWords,
+		const std::map<int, cv::KeyPoint> & nextWords,
+		const CameraModel & refCameraModel,
+		const CameraModel & nextCameraModel,
+		Transform & cameraTransform,
+		float ransacReprojThreshold,
+		float ransacConfidence,
+		int varianceMedianRatio,
+		const std::map<int, cv::Point3f> & refGuess3D,
+		double * varianceOut,
+		std::vector<int> * matchesOut)
+{
+	UASSERT(refCameraModel.isValidForProjection());
+	UASSERT(nextCameraModel.isValidForProjection());
+	// Next keypoints are brought in the ref image coordinates (same normalized
+	// coordinates), so that the five-point algorithm can be done with the ref
+	// camera matrix even if the intrinsics of both images are not the same.
+	const bool sameIntrinsics =
+			refCameraModel.fx() == nextCameraModel.fx() &&
+			refCameraModel.fy() == nextCameraModel.fy() &&
+			refCameraModel.cx() == nextCameraModel.cx() &&
+			refCameraModel.cy() == nextCameraModel.cy();
 	std::map<int, cv::Point3f> words3D;
 	std::list<std::pair<int, std::pair<cv::KeyPoint, cv::KeyPoint> > > pairs;
 	int pairsFound = EpipolarGeometry::findPairs(refWords, nextWords, pairs);
@@ -238,6 +274,11 @@ std::map<int, cv::Point3f> generateWords3DMono(
 
 			refCorners[i] = iter->second.first.pt;
 			newCorners[i] = iter->second.second.pt;
+			if(!sameIntrinsics)
+			{
+				newCorners[i].x = refCameraModel.fx() * (newCorners[i].x - nextCameraModel.cx()) / nextCameraModel.fx() + refCameraModel.cx();
+				newCorners[i].y = refCameraModel.fy() * (newCorners[i].y - nextCameraModel.cy()) / nextCameraModel.fy() + refCameraModel.cy();
+			}
 			indexes[i] = iter->first;
 			++iter;
 		}
@@ -250,7 +291,7 @@ std::map<int, cv::Point3f> generateWords3DMono(
 		 * OpenCV five-point algorithm
 		 * David Nistér. An efficient solution to the five-point relative pose problem. Pattern Analysis and Machine Intelligence, IEEE Transactions on, 26(6):756–770, 2004.
 		 */
-		cv::Mat E = cv3::findEssentialMat(refCorners, newCorners, cameraModel.K(), cv::RANSAC, ransacConfidence, ransacReprojThreshold, status);
+		cv::Mat E = cv3::findEssentialMat(refCorners, newCorners, refCameraModel.K(), cv::RANSAC, ransacConfidence, ransacReprojThreshold, status);
 
 		int essentialInliers = 0;
 		for(size_t i=0; i<status.size();++i)
@@ -261,11 +302,17 @@ std::map<int, cv::Point3f> generateWords3DMono(
 			}
 		}
 		Transform cameraTransformGuess = cameraTransform;
+		// Camera motion (pose of the next camera in the ref camera frame) with unit
+		// translation, from recoverPose(). Points and motion are kept in camera frame
+		// up to scale until the scale is known, then the local transforms are
+		// applied, so that its translation (e.g. a camera lever arm relative to the
+		// base frame) is not scaled.
+		Transform cameraMotion;
 		if(!E.empty())
 		{
 			UDEBUG("essential inliers=%d/%d", essentialInliers, (int)status.size());
 			cv::Mat R,t;
-			cv3::recoverPose(E, refCorners, newCorners, cameraModel.K(), R, t, 50, status, pts4D);
+			cv3::recoverPose(E, refCorners, newCorners, refCameraModel.K(), R, t, 50, status, pts4D);
 			if(!R.empty() && !t.empty())
 			{
 				cv::Mat P = cv::Mat::zeros(3, 4, CV_64FC1);
@@ -274,12 +321,13 @@ std::map<int, cv::Point3f> generateWords3DMono(
 				P.at<double>(1,3) = t.at<double>(1);
 				P.at<double>(2,3) = t.at<double>(2);
 
-				cameraTransform = Transform(R.at<double>(0,0), R.at<double>(0,1), R.at<double>(0,2), t.at<double>(0),
+				cameraMotion = Transform(R.at<double>(0,0), R.at<double>(0,1), R.at<double>(0,2), t.at<double>(0),
 						R.at<double>(1,0), R.at<double>(1,1), R.at<double>(1,2), t.at<double>(1),
-						R.at<double>(2,0), R.at<double>(2,1), R.at<double>(2,2), t.at<double>(2));
-				UDEBUG("t (cam frame)=%s", cameraTransform.prettyPrint().c_str());
-				UDEBUG("base->cam=%s", cameraModel.localTransform().prettyPrint().c_str());
-				cameraTransform = cameraModel.localTransform() * cameraTransform.inverse() * cameraModel.localTransform().inverse();
+						R.at<double>(2,0), R.at<double>(2,1), R.at<double>(2,2), t.at<double>(2)).inverse();
+				UDEBUG("t (cam frame)=%s", cameraMotion.prettyPrint().c_str());
+				UDEBUG("base->cam (ref)=%s", refCameraModel.localTransform().prettyPrint().c_str());
+				UDEBUG("base->cam (next)=%s", nextCameraModel.localTransform().prettyPrint().c_str());
+				cameraTransform = refCameraModel.localTransform() * cameraMotion * nextCameraModel.localTransform().inverse();
 				UDEBUG("t (base frame)=%s", cameraTransform.prettyPrint().c_str());
 
 				UASSERT((int)indexes.size() == pts4D.cols && pts4D.rows == 4 && status.size() == indexes.size());
@@ -290,7 +338,7 @@ std::map<int, cv::Point3f> generateWords3DMono(
 						pts4D.col(i) /= pts4D.at<double>(3,i);
 						if(pts4D.at<double>(2,i) > 0)
 						{
-							words3D.insert(std::make_pair(indexes[i], util3d::transformPoint(cv::Point3f(pts4D.at<double>(0,i), pts4D.at<double>(1,i), pts4D.at<double>(2,i)), cameraModel.localTransform())));
+							words3D.insert(std::make_pair(indexes[i], cv::Point3f(pts4D.at<double>(0,i), pts4D.at<double>(1,i), pts4D.at<double>(2,i))));
 						}
 					}
 				}
@@ -307,19 +355,31 @@ std::map<int, cv::Point3f> generateWords3DMono(
 
 			// estimate the scale and variance
 			float scale = 1.0f;
-			if(!cameraTransformGuess.isNull())
+			if(!cameraTransformGuess.isNull() && !cameraMotion.isNull())
 			{
-				scale = cameraTransformGuess.getNorm()/cameraTransform.getNorm();
+				// compare translations in camera frame, cameraMotion has unit translation
+				Transform cameraMotionGuess = refCameraModel.localTransform().inverse() * cameraTransformGuess * nextCameraModel.localTransform();
+				scale = cameraMotionGuess.getNorm()/cameraMotion.getNorm();
 			}
 			float variance = 1.0f;
 
 			std::vector<cv::Point3f> inliersRef;
 			std::vector<cv::Point3f> inliersRefGuess;
-			if(!refGuess3D.empty())
+			if(!refGuess3D.empty() && !cameraMotion.isNull())
 			{
+				// refGuess3D are in base frame, bring them in camera frame like words3D
+				std::map<int, cv::Point3f> refGuess3DCam;
+				Transform baseToCam = refCameraModel.localTransform().inverse();
+				for(std::map<int, cv::Point3f>::const_iterator iter=refGuess3D.begin(); iter!=refGuess3D.end(); ++iter)
+				{
+					if(util3d::isFinite(iter->second) && (iter->second.x != 0 || iter->second.y != 0 || iter->second.z != 0))
+					{
+						refGuess3DCam.insert(refGuess3DCam.end(), std::make_pair(iter->first, util3d::transformPoint(iter->second, baseToCam)));
+					}
+				}
 				util3d::findCorrespondences(
 						words3D,
-						refGuess3D,
+						refGuess3DCam,
 						inliersRef,
 						inliersRefGuess,
 						0);
@@ -333,8 +393,8 @@ std::map<int, cv::Point3f> generateWords3DMono(
 					std::multimap<float, float> scales; // <variance, scale>
 					for(unsigned int i=0; i<inliersRef.size(); ++i)
 					{
-						// using x as depth, assuming we are in global referential
-						float s = inliersRefGuess.at(i).x/inliersRef.at(i).x;
+						// using z as depth, we are in camera frame
+						float s = inliersRefGuess.at(i).z/inliersRef.at(i).z;
 						std::vector<float> errorSqrdDists(inliersRef.size());
 						for(unsigned int j=0; j<inliersRef.size(); ++j)
 						{
@@ -381,22 +441,20 @@ std::map<int, cv::Point3f> generateWords3DMono(
 						(int)words3D.size(), (int)refGuess3D.size());
 			}
 
-			if(scale!=1.0f)
+			if(!cameraMotion.isNull())
 			{
-				// Adjust output transform and points based on scale found
-				cameraTransform.x()*=scale;
-				cameraTransform.y()*=scale;
-				cameraTransform.z()*=scale;
+				// Adjust output transform and points based on scale found, then
+				// transform them in base frame
+				cameraMotion.x()*=scale;
+				cameraMotion.y()*=scale;
+				cameraMotion.z()*=scale;
+				cameraTransform = refCameraModel.localTransform() * cameraMotion * nextCameraModel.localTransform().inverse();
 
-				UASSERT(indexes.size() == newCorners.size());
-				for(unsigned int i=0; i<indexes.size(); ++i)
+				for(std::map<int, cv::Point3f>::iterator iter=words3D.begin(); iter!=words3D.end(); ++iter)
 				{
-					std::map<int, cv::Point3f>::iterator iter = words3D.find(indexes[i]);
-					if(iter!=words3D.end() && util3d::isFinite(iter->second))
+					if(util3d::isFinite(iter->second))
 					{
-						iter->second.x *= scale;
-						iter->second.y *= scale;
-						iter->second.z *= scale;
+						iter->second = util3d::transformPoint(iter->second*scale, refCameraModel.localTransform());
 					}
 				}
 			}
@@ -416,6 +474,7 @@ std::multimap<int, cv::KeyPoint> aggregate(
 		const std::list<int> & wordIds,
 		const std::vector<cv::KeyPoint> & keypoints)
 {
+	UASSERT(wordIds.size() == keypoints.size());
 	std::multimap<int, cv::KeyPoint> words;
 	std::vector<cv::KeyPoint>::const_iterator kpIter = keypoints.begin();
 	for(std::list<int>::const_iterator iter=wordIds.begin(); iter!=wordIds.end(); ++iter)

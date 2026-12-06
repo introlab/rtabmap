@@ -30,8 +30,9 @@ PyMatcher::PyMatcher(
 				iterations_(iterations),
 				cuda_(cuda)
 {
-	path_ = uReplaceChar(pythonMatcherPath, '~', UDirectory::homeDir());
-	model_ = uReplaceChar(model, '~', UDirectory::homeDir());
+	PythonInterface::instance("PyMatcher");
+	path_  = UDirectory::expandHomeDir(pythonMatcherPath);
+	model_ = UDirectory::expandHomeDir(model);
 	UINFO("path = %s", path_.c_str());
 	UINFO("model = %s", model_.c_str());
 
@@ -46,11 +47,19 @@ PyMatcher::PyMatcher(
 	std::string matcherPythonDir = UDirectory::getDir(path_);
 	if(!matcherPythonDir.empty())
 	{
+		// For windows:
+		matcherPythonDir = uReplaceChar(matcherPythonDir, '\\', '/');
 		PyRun_SimpleString("import sys");
 		PyRun_SimpleString(uFormat("sys.path.append(\"%s\")", matcherPythonDir.c_str()).c_str());
 	}
 
 	_import_array();
+
+	// Invalidate importlib's directory-listing caches so a script created
+	// after sys.path was first scanned in this process is still found.
+	// Without this, the second Py* instance pointing at a freshly-written
+	// script in an already-known directory fails with ModuleNotFoundError.
+	PyRun_SimpleString("import importlib; importlib.invalidate_caches()");
 
 	std::string scriptName = uSplit(UFile::getName(path_), '.').front();
 	PyObject * pName = PyUnicode_FromString(scriptName.c_str());
@@ -273,7 +282,7 @@ std::vector<cv::DMatch> PyMatcher::match(
 			Py_DECREF(pImageWidth);
 			Py_DECREF(pImageHeight);
 
-			UDEBUG("Fill matches (%d/%d) and cleanup time = %fs", matches.size(), std::min(descriptorsQuery.rows, descriptorsTrain.rows), timer.ticks());
+			UDEBUG("Fill matches (%d/%d) and cleanup time = %fs", (int)matches.size(), std::min(descriptorsQuery.rows, descriptorsTrain.rows), timer.ticks());
 		}
 	}
 	else

@@ -32,6 +32,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <QGraphicsScene>
 #include <QGraphicsEllipseItem>
 #include <QGraphicsRectItem>
+#include <QGraphicsPixmapItem>
 #include <QtGui/QWheelEvent>
 #include <QGraphicsSceneHoverEvent>
 #include <QMenu>
@@ -267,6 +268,7 @@ public:
 	}
 
 	Link::Type linkType() const {return _link.type();}
+	bool isLoopClosure() const {return _link.isLoopClosure();}
 	bool isInterSession() const {return _interSession;}
 	int from() const {return _from;}
 	int to() const {return _to;}
@@ -341,10 +343,19 @@ GraphViewer::GraphViewer(QWidget * parent) :
 		_orientationENU(false),
 		_mouseTracking(false),
 		_viewPlane(XY),
-		_ensureFrameVisible(true)
+		_interactionMode(HandMode),
+		_ensureFrameVisible(true),
+		_previousMousePos(-1,-1),
+		_initialMousePos(-1,-1),
+		_zoomDebounceTimer(this),
+		_zoomOverlayItem(0),
+		_zoomOverlayActive(false),
+		_fastZoomMinNodes(0)
 {
 	this->setDragMode(QGraphicsView::ScrollHandDrag);
 	_workingDirectory = QDir::homePath();
+	_zoomDebounceTimer.setSingleShot(true);
+	connect(&_zoomDebounceTimer, &QTimer::timeout, this, &GraphViewer::stopZoomOverlay);
 
 	setupGraphicsScene();
 
@@ -355,6 +366,9 @@ GraphViewer::GraphViewer(QWidget * parent) :
 	this->restoreDefaults();
 
 	this->fitInView(this->sceneRect(), Qt::KeepAspectRatio);
+	
+	setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+    setResizeAnchor(QGraphicsView::AnchorUnderMouse);
 }
 
 GraphViewer::~GraphViewer()
@@ -363,11 +377,21 @@ GraphViewer::~GraphViewer()
 
 void GraphViewer::setupGraphicsScene()
 {
+	_zoomDebounceTimer.stop();
+	_zoomOverlayActive = false;
+	_zoomOverlayItem = 0;
 	if(this->scene())
 	{
 		delete this->scene();
 	}
 	this->setScene(new QGraphicsScene(this));
+	_zoomOverlayItem = this->scene()->addPixmap(QPixmap());
+	_zoomOverlayItem->setZValue(1000000);
+	_zoomOverlayItem->setVisible(false);
+	_zoomOverlayItem->setAcceptedMouseButtons(Qt::NoButton);
+	_zoomOverlayItem->setAcceptHoverEvents(false);
+	connect(this->scene(), &QGraphicsScene::selectionChanged, this, &GraphViewer::nodesSelected);
+	
 	_world = (QGraphicsItem *)this->scene()->addEllipse(QRectF(-0.0001,-0.0001,0.0001,0.0001));
 	_root = (QGraphicsItem *)this->scene()->addEllipse(QRectF(-0.0001,-0.0001,0.0001,0.0001));
 	_root->setParentItem(_world);
@@ -507,6 +531,62 @@ void GraphViewer::setupGraphicsScene()
 
 }
 
+void GraphViewer::startZoomOverlay()
+{
+	if(_fastZoomMinNodes==0 || _nodeItems.size() < _fastZoomMinNodes)
+	{
+		return;
+	}
+
+	if(_zoomOverlayActive || !_zoomOverlayItem)
+ 	{
+ 		return;
+ 	}
+ 
+	const QRect viewportRect = this->viewport()->rect();
+	if(viewportRect.isEmpty())
+ 	{
+ 		return;
+ 	}
+
+	const QPixmap snapshot = this->viewport()->grab();
+	if(snapshot.isNull())
+	{
+		return;
+	}
+
+	const QRectF sourceRect = this->mapToScene(viewportRect).boundingRect();
+	const qreal sx = sourceRect.width() / qreal(snapshot.width());
+	const qreal sy = sourceRect.height() / qreal(snapshot.height());
+
+	_zoomOverlayItem->setPixmap(snapshot);
+	_zoomOverlayItem->setTransform(QTransform::fromScale(sx, sy));
+	_zoomOverlayItem->setPos(sourceRect.topLeft());
+	_zoomOverlayItem->show();
+ 	_world->setVisible(false);
+ 	_zoomOverlayActive = true;
+}
+
+void GraphViewer::stopZoomOverlay()
+{
+	_zoomDebounceTimer.stop();
+	if(!_zoomOverlayActive)
+	{
+		return;
+	}
+
+	_zoomOverlayActive = false;
+	if(_zoomOverlayItem)
+	{
+		_zoomOverlayItem->hide();
+	}
+	if(_world)
+	{
+		_world->setVisible(true);
+	}
+	this->viewport()->update();
+}
+
 void GraphViewer::setWorldMapRotation(const float & theta)
 {
 	_worldMapRotation = theta;
@@ -533,7 +613,7 @@ void GraphViewer::updateGraph(const std::map<int, Transform> & poses,
 	{
 		iter.value()->hide();
 	}
-	UDEBUG("hidden %d links", _linkItems.size());
+	UDEBUG("hidden %d links", (int)_linkItems.size());
 
 	int created = 0;
 	int reused = 0;
@@ -587,6 +667,7 @@ void GraphViewer::updateGraph(const std::map<int, Transform> & poses,
 			item->setZValue(iter->first<0?21:20);
 			item->setColor(color);
 			item->setParentItem(_graphRoot);
+			item->setFlag(QGraphicsItem::ItemIsSelectable, iter->first>0 && _interactionMode == SelectionMode);
 			item->show();
 			_nodeItems.insert(iter->first, item);
 			++iter;
@@ -597,6 +678,7 @@ void GraphViewer::updateGraph(const std::map<int, Transform> & poses,
 			// NodeItem exists for the pose, copy data and increase both iterators
 			UASSERT(iter->first == nter.key());
 			nter.value()->setColor(color); // reset color
+			nter.value()->setFlag(QGraphicsItem::ItemIsSelectable, iter->first > 0 && _interactionMode == SelectionMode);
 			nter.value()->setToolTipInfo(QString());
 			nter.value()->setZValue(iter->first<0?21:20);
 			nter.value()->setPose(iter->second, _viewPlane);
@@ -815,7 +897,7 @@ void GraphViewer::updateGraph(const std::map<int, Transform> & poses,
 		this->fitInView(rect.adjusted(-rect.width()/2.0f, -rect.height()/2.0f, rect.width()/2.0f, rect.height()/2.0f), Qt::KeepAspectRatio);
 	}
 
-	UDEBUG("_nodeItems=%d, _linkItems=%d, timer=%fs", _nodeItems.size(), _linkItems.size(), timer.ticks());
+	UDEBUG("_nodeItems=%d, _linkItems=%d, timer=%fs", (int)_nodeItems.size(), (int)_linkItems.size(), timer.ticks());
 }
 
 void GraphViewer::updateGTGraph(const std::map<int, Transform> & poses)
@@ -860,6 +942,7 @@ void GraphViewer::updateGTGraph(const std::map<int, Transform> & poses)
 					item->setZValue(20);
 					item->setColor(_gtPathColor);
 					item->setParentItem(_gtGraphRoot);
+					item->setFlag(QGraphicsItem::ItemIsSelectable, false);
 					item->setVisible(_nodeVisible);
 					_gtNodeItems.insert(iter->first, item);
 				}
@@ -948,7 +1031,7 @@ void GraphViewer::updateGTGraph(const std::map<int, Transform> & poses)
 			++iter;
 		}
 	}
-	UDEBUG("_gtNodeItems=%d, _gtLinkItems=%d timer=%fs", _gtNodeItems.size(), _gtLinkItems.size(), timer.ticks());
+	UDEBUG("_gtNodeItems=%d, _gtLinkItems=%d timer=%fs", (int)_gtNodeItems.size(), (int)_gtLinkItems.size(), timer.ticks());
 }
 
 void GraphViewer::updateGPSGraph(
@@ -994,6 +1077,7 @@ void GraphViewer::updateGPSGraph(
 					item->setZValue(20);
 					item->setColor(_gpsPathColor);
 					item->setParentItem(_gpsGraphRoot);
+					item->setFlag(QGraphicsItem::ItemIsSelectable, false);
 					item->setVisible(_nodeVisible);
 					_gpsNodeItems.insert(iter->first, item);
 				}
@@ -1068,7 +1152,7 @@ void GraphViewer::updateGPSGraph(
 			++iter;
 		}
 	}
-	UDEBUG("_gpsNodeItems=%d, _gpsLinkItems=%d timer=%fs", _gpsNodeItems.size(), _gpsLinkItems.size(), timer.ticks());
+	UDEBUG("_gpsNodeItems=%d, _gpsLinkItems=%d timer=%fs", (int)_gpsNodeItems.size(), (int)_gpsLinkItems.size(), timer.ticks());
 }
 
 void GraphViewer::updateReferentialPosition(const Transform & t)
@@ -1376,6 +1460,48 @@ void GraphViewer::highlightNode(int nodeId, int highlightIndex)
 	}
 }
 
+std::set<int> GraphViewer::getSelectedNodeIds()
+{
+	std::set<int> ids;
+	for(QMap<int, NodeItem*>::iterator iter = _nodeItems.begin(); iter != _nodeItems.end(); iter++)
+	{
+		if(iter.value() && iter.value()->isSelected()) 
+			ids.insert(iter.key());
+	}
+	return ids;
+}
+
+void GraphViewer::selectNodesFromIds(const std::set<int> & ids)
+{
+    this->scene()->blockSignals(true);
+
+    for (QMap<int, NodeItem*>::iterator iter = _nodeItems.begin(); iter != _nodeItems.end(); ++iter)
+    {
+		if(iter.value() && iter.key()>0)
+			iter.value()->setSelected(ids.find(iter.key()) != ids.end());
+    }
+
+    this->scene()->blockSignals(false);
+}
+
+void GraphViewer::setInteractionMode(InteractionMode mode)
+{
+	if(_interactionMode == mode)
+	{
+		return;
+	}
+	_interactionMode = mode;
+	this->setDragMode(mode == HandMode ? QGraphicsView::ScrollHandDrag : QGraphicsView::RubberBandDrag);
+	this->setRubberBandSelectionMode(Qt::IntersectsItemShape);
+	for(QMap<int, NodeItem*>::iterator iter = _nodeItems.begin(); iter != _nodeItems.end(); iter++)
+	{
+		if(iter.key()>0 && iter.value())
+		{
+			iter.value()->setFlag(QGraphicsItem::ItemIsSelectable, mode == SelectionMode);
+		}
+	}
+}
+
 void GraphViewer::clearGraph()
 {
 	qDeleteAll(_nodeItems);
@@ -1432,6 +1558,7 @@ void GraphViewer::clearNodeColorByValue()
 
 void GraphViewer::clearAll()
 {
+	stopZoomOverlay();
 	clearMap();
 	clearGraph();
 
@@ -1488,7 +1615,9 @@ void GraphViewer::saveSettings(QSettings & settings, const QString & group) cons
 	settings.setValue("odom_cache_overlay", this->isOdomCacheOverlayVisible());
 	settings.setValue("orientation_ENU", this->isOrientationENU());
 	settings.setValue("view_plane", (int)this->getViewPlane());
+	settings.setValue("interaction_mode", (int)this->getInteractionMode());
 	settings.setValue("ensure_frame_visible", (int)this->isEnsureFrameVisible());
+	settings.setValue("fast_zoom_min_nodes", this->getFastZoomMinNodes());
 	if(!group.isEmpty())
 	{
 		settings.endGroup();
@@ -1539,7 +1668,9 @@ void GraphViewer::loadSettings(QSettings & settings, const QString & group)
 	this->setOdomCacheOverlayVisible(settings.value("odom_cache_overlay", this->isOdomCacheOverlayVisible()).toBool());
 	this->setOrientationENU(settings.value("orientation_ENU", this->isOrientationENU()).toBool());
 	this->setViewPlane((ViewPlane)settings.value("view_plane", (int)this->getViewPlane()).toInt());
+	this->setInteractionMode((InteractionMode)settings.value("interaction_mode", (int)this->getInteractionMode()).toInt());
 	this->setEnsureFrameVisible(settings.value("ensure_frame_visible", this->isEnsureFrameVisible()).toBool());
+	this->setFastZoomMinNodes(settings.value("fast_zoom_min_nodes", this->getFastZoomMinNodes()).toInt());
 	if(!group.isEmpty())
 	{
 		settings.endGroup();
@@ -1601,6 +1732,10 @@ GraphViewer::ViewPlane GraphViewer::getViewPlane() const
 bool GraphViewer::isEnsureFrameVisible() const
 {
 	return _ensureFrameVisible;
+}
+int GraphViewer::getFastZoomMinNodes() const
+{
+	return _fastZoomMinNodes;
 }
 
 void GraphViewer::setWorkingDirectory(const QString & path)
@@ -1820,10 +1955,7 @@ void GraphViewer::setIntraSessionLoopColor(const QColor & color)
 	{
 		for(QMultiMap<int, LinkItem*>::iterator iter=_linkItems.begin(); iter!=_linkItems.end(); ++iter)
 		{
-			if((iter.value()->linkType() == Link::kGlobalClosure ||
-				iter.value()->linkType() == Link::kLocalSpaceClosure ||
-				iter.value()->linkType() == Link::kLocalTimeClosure ||
-				iter.value()->linkType() == Link::kUserClosure) &&
+			if(iter.value()->isLoopClosure() &&
 				!iter.value()->isInterSession())
 			{
 				iter.value()->setColor(_loopIntraSessionColor);
@@ -1839,10 +1971,7 @@ void GraphViewer::setInterSessionLoopColor(const QColor & color)
 	{
 		for(QMultiMap<int, LinkItem*>::iterator iter=_linkItems.begin(); iter!=_linkItems.end(); ++iter)
 		{
-			if((iter.value()->linkType() == Link::kGlobalClosure ||
-				iter.value()->linkType() == Link::kLocalSpaceClosure ||
-				iter.value()->linkType() == Link::kLocalTimeClosure ||
-				iter.value()->linkType() == Link::kUserClosure) &&
+			if(iter.value()->isLoopClosure() &&
 				iter.value()->isInterSession())
 			{
 				iter.value()->setColor(_loopInterSessionColor);
@@ -1967,6 +2096,11 @@ void GraphViewer::setEnsureFrameVisible(bool visible)
 	_ensureFrameVisible = visible;
 }
 
+void GraphViewer::setFastZoomMinNodes(int value)
+{
+	_fastZoomMinNodes = value;
+}
+
 
 void GraphViewer::restoreDefaults()
 {
@@ -1997,18 +2131,27 @@ void GraphViewer::restoreDefaults()
 	setGlobalPathVisible(true);
 	setLocalPathVisible(true);
 	setGtGraphVisible(true);
+	setFastZoomMinNodes(0);
+	setInteractionMode(HandMode);
 }
 
-void GraphViewer::wheelEvent ( QWheelEvent * event )
+void GraphViewer::wheelEvent(QWheelEvent * event)
 {
-	if(event->angleDelta().y() < 0)
+	if(event->angleDelta().y() == 0)
 	{
-		this->scale(0.95, 0.95);
+		event->ignore();
+		return;
 	}
-	else
-	{
-		this->scale(1.05, 1.05);
-	}
+
+	// Start buffering zoom interaction with a raster snapshot.
+	startZoomOverlay();
+	
+	const qreal factor = event->angleDelta().y() < 0 ? 0.95 : 1.05;
+	this->scale(factor, factor);
+
+	// When wheel stops for 400 ms, restore the real scene and let it redraw once.
+	_zoomDebounceTimer.start(400);
+	event->accept();
 }
 
 void GraphViewer::mouseMoveEvent(QMouseEvent * event)
@@ -2026,17 +2169,19 @@ void GraphViewer::mouseMoveEvent(QMouseEvent * event)
 	{
 		QToolTip::hideText();
 	}
-	if (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier) && event->buttons() & Qt::LeftButton) {
+	if (_interactionMode == HandMode && event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier) && event->buttons() & Qt::LeftButton) {
 		// same modifiers than 3D view, change zoom
 		if(_previousMousePos.y()!=0) {
-			if(event->pos().y() - _previousMousePos.y() > 0)
-			{
-				this->scale(0.98, 0.98);
-			}
-			else
-			{
-				this->scale(1.02, 1.02);
-			}
+			qreal factor = (event->pos().y() - _previousMousePos.y() > 0) ? 0.98 : 1.02;
+			
+			QGraphicsView::ViewportAnchor oldAnchor = this->transformationAnchor();
+			this->setTransformationAnchor(QGraphicsView::NoAnchor);
+			QPointF scenePointBefore = this->mapToScene(_initialMousePos);
+			this->scale(factor, factor);
+			QPointF scenePointAfter = this->mapToScene(_initialMousePos);
+			QPointF delta = scenePointAfter - scenePointBefore;
+			this->translate(delta.x(), delta.y());
+			this->setTransformationAnchor(oldAnchor);
 		}
 		_previousMousePos = event->pos();
 		return;
@@ -2047,11 +2192,21 @@ void GraphViewer::mouseMoveEvent(QMouseEvent * event)
 
 void GraphViewer::mousePressEvent(QMouseEvent * event)
 {
-	QGraphicsItem *item = this->scene()->itemAt(mapToScene(event->pos()), QTransform());
+	if((event->button() == Qt::LeftButton) &&
+	   (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)))
+	{
+		startZoomOverlay();
+		_previousMousePos = event->pos();
+		_initialMousePos = event->pos();
+		event->accept();
+		return;
+	}
+
+	QGraphicsItem * item = this->scene()->itemAt(mapToScene(event->pos()), QTransform());
 	if(item)
 	{
-		NodeItem *nodeItem = qgraphicsitem_cast<NodeItem*>(item);
-		LinkItem *linkItem = qgraphicsitem_cast<LinkItem*>(item);
+		NodeItem * nodeItem = qgraphicsitem_cast<NodeItem*>(item);
+		LinkItem * linkItem = qgraphicsitem_cast<LinkItem*>(item);
 		if(nodeItem && nodeItem->parentItem() == _graphRoot && nodeItem->id() != 0)
 		{
 			Q_EMIT nodeSelected(nodeItem->id());
@@ -2071,11 +2226,43 @@ void GraphViewer::mousePressEvent(QMouseEvent * event)
 	}
 }
 
+void GraphViewer::mouseReleaseEvent(QMouseEvent * event)
+{
+	_previousMousePos = QPoint(-1, -1);
+	_initialMousePos = QPoint(-1, -1);
+
+	if(_zoomOverlayActive)
+	{
+		stopZoomOverlay();
+	}
+
+	QGraphicsView::mouseReleaseEvent(event);
+}
+
 QIcon createIcon(const QColor & color)
 {
 	QPixmap pixmap(50, 50);
 	pixmap.fill(color);
 	return QIcon(pixmap);
+}
+
+QPointF GraphViewer::getNodeScenePosition(int id) const
+{
+	NodeItem * item = _nodeItems.value(id, 0);
+	if(item)
+	{
+		return item->sceneBoundingRect().center();
+	}
+	return QPointF();
+}
+
+void GraphViewer::centerOnNode(int id)
+{
+	QPointF center = this->getNodeScenePosition(id);
+	if(!center.isNull())
+	{
+		this->centerOn(center);
+	}
 }
 
 void GraphViewer::contextMenuEvent(QContextMenuEvent * event)
@@ -2167,6 +2354,7 @@ void GraphViewer::contextMenuEvent(QContextMenuEvent * event)
 	QAction * aShowHideOdomCacheOverlay;
 	QAction * aOrientationENU;
 	QAction * aMouseTracking;
+	QAction * aFastZooming;
 	QAction * aViewPlaneXY;
 	QAction * aViewPlaneXZ;
 	QAction * aViewPlaneYZ;
@@ -2269,6 +2457,7 @@ void GraphViewer::contextMenuEvent(QContextMenuEvent * event)
 	aMouseTracking->setCheckable(true);
 	aMouseTracking->setChecked(_mouseTracking);
 	aMouseTracking->setEnabled(_viewPlane == XY);
+	aFastZooming = menu.addAction(tr("Fast Zooming..."));
 	aShowHideGraph->setEnabled(_viewPlane == XY);
 	aShowHideGlobalPath->setEnabled(_globalPathLinkItems.size());
 	aShowHideLocalPath->setEnabled(_localPathLinkItems.size());
@@ -2713,6 +2902,15 @@ void GraphViewer::contextMenuEvent(QContextMenuEvent * event)
 	else if(r == aMouseTracking)
 	{
 		_mouseTracking = aMouseTracking->isChecked();
+	}
+	else if(r == aFastZooming)
+	{
+		bool ok;
+		double value = QInputDialog::getInt(this, tr("Fast Zooming"), tr("Minimum number of nodes to raster the graph\nwhile zooming (0=disabled):"), _fastZoomMinNodes, 0, 2147483647, 100, &ok);
+		if(ok)
+		{
+			setFastZoomMinNodes(value);
+		}
 	}
 	else if(r == aViewPlaneXY)
 	{

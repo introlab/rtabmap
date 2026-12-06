@@ -38,12 +38,17 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/core/VisualWord.h>
 #include <rtabmap/core/Optimizer.h>
 #include <rtabmap/core/util3d_transforms.h>
+#include <rtabmap/core/FlannIndex.h>
 #include <rtabmap/utilite/ULogger.h>
 #include <rtabmap/utilite/UConversion.h>
 #include <rtabmap/utilite/UStl.h>
 #include <rtabmap/utilite/UTimer.h>
 #include <rtabmap/utilite/UMath.h>
-#include <opencv2/core/core_c.h>
+#include <opencv2/core/hal/hal.hpp>
+#include <limits>
+#if CV_MAJOR_VERSION > 4
+#include <opencv2/geometry.hpp>
+#endif
 
 #if defined(HAVE_OPENCV_XFEATURES2D) && (CV_MAJOR_VERSION > 3 || (CV_MAJOR_VERSION==3 && CV_MINOR_VERSION >=4 && CV_SUBMINOR_VERSION >= 1))
 #include <opencv2/xfeatures2d.hpp> // For GMS matcher
@@ -54,14 +59,100 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <opencv2/cudaimgproc.hpp>
 #endif
 
-#include <rtflann/flann.hpp>
 
 
 #ifdef RTABMAP_PYTHON
 	#include "python/PyMatcher.h"
 #endif
+#ifdef RTABMAP_ONNXRUNTIME
+	#include "onnx/OnnxMatcher.h"
+	#include "onnx/OnnxSession.h"
+#endif
 
 namespace rtabmap {
+
+// Returns the candidate nearest to the query descriptor, or -1 if it fails the
+// NNDR test against the second nearest one. No NNDR test if nndr <= 0.
+static int matchNearestDescriptor(
+		const cv::Mat & query,
+		int queryRow,
+		const cv::Mat & train,
+		const std::vector<size_t> & candidates,
+		const std::vector<int> * candidateToRow,
+		float nndr)
+{
+	UASSERT(query.type() == train.type() && query.cols == train.cols);
+	UASSERT(query.type() == CV_8UC1 || query.type() == CV_32FC1);
+	int best = -1;
+	float bestDist = std::numeric_limits<float>::max();
+	float secondDist = std::numeric_limits<float>::max();
+	for(size_t j=0; j<candidates.size(); ++j)
+	{
+		const int row = candidateToRow ? candidateToRow->at(candidates[j]) : (int)candidates[j];
+		const float dist = query.type() == CV_8UC1 ?
+				(float)cv::hal::normHamming(query.ptr<uchar>(queryRow), train.ptr<uchar>(row), query.cols) :
+				cv::hal::normL2Sqr_(query.ptr<float>(queryRow), train.ptr<float>(row), query.cols);
+		if(dist < bestDist)
+		{
+			secondDist = bestDist;
+			bestDist = dist;
+			best = (int)candidates[j];
+		}
+		else if(dist < secondDist)
+		{
+			secondDist = dist;
+		}
+	}
+	return best >= 0 && (nndr <= 0.0f || bestDist < nndr * secondDist) ? best : -1;
+}
+
+// The dictionary strategy a Vis/CorNNType value stands for. Vis/CorNNType
+// shares the values of Kp/NNStrategy for the strategies the dictionary
+// implements, and extends them with matching approaches of its own, hence the
+// mapping. Return VWDictionary::kNNUndef for the values RegistrationVis handles
+// itself (BruteForceCrossCheck, PyMatcher, GMS, OnnxMatcher).
+static VWDictionary::NNStrategy nnStrategyFromCorNNType(int nnType)
+{
+	// 0 to 4 are the dictionary strategies themselves, 5, 6, 7 and 10 are the
+	// approaches RegistrationVis implements (BruteForceCrossCheck, PyMatcher,
+	// GMS and OnnxMatcher), and the others are dictionary strategies again, at
+	// an offset of the approaches before them.
+	if(nnType >= 0 && nnType <= VWDictionary::kNNBruteForceGPU)
+	{
+		return (VWDictionary::NNStrategy)nnType;
+	}
+	if(nnType > 7 && nnType != 10)
+	{
+		const int strategy = nnType - (nnType > 10?4:3);
+		if(strategy < VWDictionary::kNNUndef)
+		{
+			return (VWDictionary::NNStrategy)strategy;
+		}
+	}
+	return VWDictionary::kNNUndef;
+}
+
+std::string RegistrationVis::getNNTypeName(int nnType)
+{
+	const VWDictionary::NNStrategy strategy = nnStrategyFromCorNNType(nnType);
+	if(strategy != VWDictionary::kNNUndef)
+	{
+		return VWDictionary::nnStrategyName(strategy);
+	}
+	switch(nnType)
+	{
+	case 5:
+		return "BRUTE FORCE CROSS CHECK";
+	case 6:
+		return "PY MATCHER";
+	case 7:
+		return "GMS";
+	case 10:
+		return "ONNX MATCHER";
+	default:
+		return "Unknown";
+	}
+}
 
 RegistrationVis::RegistrationVis(const ParametersMap & parameters, Registration * child) :
 		Registration(parameters, child),
@@ -105,6 +196,10 @@ RegistrationVis::RegistrationVis(const ParametersMap & parameters, Registration 
 		,
 		_pyMatcher(0)
 #endif
+#ifdef RTABMAP_ONNXRUNTIME
+		,
+		_onnxMatcher(0)
+#endif
 {
 	_featureParameters = Parameters::getDefaultParameters();
 	uInsert(_featureParameters, ParametersPair(Parameters::kKpNNStrategy(), _featureParameters.at(Parameters::kVisCorNNType())));
@@ -121,6 +216,12 @@ RegistrationVis::RegistrationVis(const ParametersMap & parameters, Registration 
 	uInsert(_featureParameters, ParametersPair(Parameters::kKpGridRows(), _featureParameters.at(Parameters::kVisGridRows())));
 	uInsert(_featureParameters, ParametersPair(Parameters::kKpGridCols(), _featureParameters.at(Parameters::kVisGridCols())));
 	uInsert(_featureParameters, ParametersPair(Parameters::kKpNewWordsComparedTogether(), "false"));
+	// The dictionary used to match descriptors (see computeTransformationImpl())
+	// is built once and searched once, then thrown away: the words added while
+	// searching it are never indexed. Nothing is gained by keeping its index
+	// ready to be added to, and the bookkeeping that needs costs a descriptor
+	// reference per feature on every registration.
+	uInsert(_featureParameters, ParametersPair(Parameters::kKpIncrementalFlann(), "false"));
 
 	this->parseParameters(parameters);
 }
@@ -222,6 +323,37 @@ void RegistrationVis::parseParameters(const ParametersMap & parameters)
 		_nnType = Parameters::defaultVisCorNNType();
 	}
 #endif
+	else if(_nnType == 10)
+	{
+#ifndef RTABMAP_ONNXRUNTIME
+		UWARN("%s is set to 10 but RTAB-Map is not built with ONNX Runtime support, using default %d.",
+				Parameters::kVisCorNNType().c_str(), Parameters::defaultVisCorNNType());
+		_nnType = Parameters::defaultVisCorNNType();
+#else
+		std::string path = _onnxMatcher?_onnxMatcher->modelPath():Parameters::defaultOnnxMatcherModelPath();
+		float matchThr = _onnxMatcher?_onnxMatcher->matchThreshold():Parameters::defaultOnnxMatcherThreshold();
+		OnnxSession::Options options = _onnxMatcher?_onnxMatcher->options():OnnxSession::Options::defaults();
+		Parameters::parse(parameters, Parameters::kOnnxMatcherModelPath(), path);
+		Parameters::parse(parameters, Parameters::kOnnxMatcherThreshold(), matchThr);
+		options.parse(parameters);
+		if(path.empty())
+		{
+			UERROR("%s parameter should be set to use ONNX matching (%s=10), using default %d.",
+					Parameters::kOnnxMatcherModelPath().c_str(),
+					Parameters::kVisCorNNType().c_str(),
+					Parameters::defaultVisCorNNType());
+			_nnType = Parameters::defaultVisCorNNType();
+		}
+		else
+		{
+			// The new matcher is created before the old one is deleted so that
+			// the session they share (same model and options) is not reloaded.
+			OnnxMatcher * matcher = new OnnxMatcher(path, matchThr, options);
+			delete _onnxMatcher;
+			_onnxMatcher = matcher;
+		}
+#endif
+	}
 
 	// override feature parameters
 	for(ParametersMap::const_iterator iter=parameters.begin(); iter!=parameters.end(); ++iter)
@@ -235,9 +367,10 @@ void RegistrationVis::parseParameters(const ParametersMap & parameters)
 
 	if(uContains(parameters, Parameters::kVisCorNNType()))
 	{
-		if(_nnType<VWDictionary::kNNUndef)
+		const VWDictionary::NNStrategy strategy = nnStrategyFromCorNNType(_nnType);
+		if(strategy != VWDictionary::kNNUndef)
 		{
-			uInsert(_featureParameters, ParametersPair(Parameters::kKpNNStrategy(), uNumber2Str(_nnType)));
+			uInsert(_featureParameters, ParametersPair(Parameters::kKpNNStrategy(), uNumber2Str((int)strategy)));
 		}
 	}
 	if(uContains(parameters, Parameters::kVisCorNNDR()))
@@ -310,6 +443,9 @@ RegistrationVis::~RegistrationVis()
 #ifdef RTABMAP_PYTHON
 	delete _pyMatcher;
 #endif
+#ifdef RTABMAP_ONNXRUNTIME
+	delete _onnxMatcher;
+#endif
 }
 
 Transform RegistrationVis::computeTransformationImpl(
@@ -326,8 +462,8 @@ Transform RegistrationVis::computeTransformationImpl(
 	UDEBUG("%s=%f", Parameters::kVisPnPReprojError().c_str(), _PnPReprojError);
 	UDEBUG("%s=%d", Parameters::kVisPnPFlags().c_str(), _PnPFlags);
 	UDEBUG("%s=%f", Parameters::kVisPnPMaxVariance().c_str(), _PnPMaxVar);
-	UDEBUG("%s=%f", Parameters::kVisPnPSplitLinearCovComponents().c_str(), _PnPSplitLinearCovarianceComponents);
-	UDEBUG("%s=%f", Parameters::kVisPnPVarianceMedianRatio().c_str(), _PnPVarMedianRatio);
+	UDEBUG("%s=%f", Parameters::kVisPnPSplitLinearCovComponents().c_str(), (double)_PnPSplitLinearCovarianceComponents);
+	UDEBUG("%s=%f", Parameters::kVisPnPVarianceMedianRatio().c_str(), (double)_PnPVarMedianRatio);
 	UDEBUG("%s=%d", Parameters::kVisCorType().c_str(), _correspondencesApproach);
 	UDEBUG("%s=%d", Parameters::kVisCorFlowWinSize().c_str(), _flowWinSize);
 	UDEBUG("%s=%d", Parameters::kVisCorFlowIterations().c_str(), _flowIterations);
@@ -374,6 +510,10 @@ Transform RegistrationVis::computeTransformationImpl(
 	////////////////////
 	// Find correspondences
 	////////////////////
+	double featuresTime = 0.0;
+	double matchingTime = 0.0;
+	double motionEstimationTime = 0.0;
+	double bundleAdjustmentTime = 0.0;
 	//recompute correspondences if descriptors are provided
 	if((fromSignature.getWordsDescriptors().empty() && toSignature.getWordsDescriptors().empty()) &&
 	   (_estimationType<2 || fromSignature.getWords().size()) && // required only for 2D->2D
@@ -387,6 +527,7 @@ Transform RegistrationVis::computeTransformationImpl(
 	else
 	{
 		UDEBUG("");
+		UTimer featuresTimer;
 		// just some checks to make sure that input data are ok
 		UASSERT(fromSignature.getWords().empty() ||
 				fromSignature.getWordsKpts().empty() ||
@@ -592,13 +733,13 @@ Transform RegistrationVis::computeTransformationImpl(
 					{
 						Transform localTransform = toSignature.sensorData().cameraModels().size()?toSignature.sensorData().cameraModels()[0].localTransform():toSignature.sensorData().stereoCameraModels()[0].left().localTransform();
 						Transform guessCameraRef = (guess * localTransform).inverse();
-						cv::Mat R = (cv::Mat_<double>(3,3) <<
+						cv::Mat R = cv::Mat_<double>({3,3}, {
 								(double)guessCameraRef.r11(), (double)guessCameraRef.r12(), (double)guessCameraRef.r13(),
 								(double)guessCameraRef.r21(), (double)guessCameraRef.r22(), (double)guessCameraRef.r23(),
-								(double)guessCameraRef.r31(), (double)guessCameraRef.r32(), (double)guessCameraRef.r33());
+								(double)guessCameraRef.r31(), (double)guessCameraRef.r32(), (double)guessCameraRef.r33()});
 						cv::Mat rvec(1,3, CV_64FC1);
 						cv::Rodrigues(R, rvec);
-						cv::Mat tvec = (cv::Mat_<double>(1,3) << (double)guessCameraRef.x(), (double)guessCameraRef.y(), (double)guessCameraRef.z());
+						cv::Mat tvec = cv::Mat_<double>({1,3}, {(double)guessCameraRef.x(), (double)guessCameraRef.y(), (double)guessCameraRef.z()});
 						cv::Mat K = toSignature.sensorData().cameraModels().size()?toSignature.sensorData().cameraModels()[0].K():toSignature.sensorData().stereoCameraModels()[0].left().K();
 						cv::projectPoints(kptsFrom3D, rvec, tvec, K, cv::Mat(), cornersTo);
 					}
@@ -913,15 +1054,15 @@ Transform RegistrationVis::computeTransformationImpl(
 				{
 					UWARN("kptsFrom (%d) is not the same size as fromSignature.getWords3() (%d), there "
 						   "is maybe a problem with the logic above (getWords3() should be null or equal to kptsfrom). Regenerating kptsFrom3D...",
-						   kptsFrom.size(),
-						   fromSignature.getWords3().size());
+						   (int)kptsFrom.size(),
+						   (int)fromSignature.getWords3().size());
 				}
 				else if(fromSignature.sensorData().keypoints3D().size() && kptsFrom.size() != fromSignature.sensorData().keypoints3D().size())
 				{
 					UWARN("kptsFrom (%d) is not the same size as fromSignature.sensorData().keypoints3D() (%d), there "
 						   "is maybe a problem with the logic above (keypoints3D should be null or equal to kptsfrom). Regenerating kptsFrom3D...",
-						   kptsFrom.size(),
-						   fromSignature.sensorData().keypoints3D().size());
+						   (int)kptsFrom.size(),
+						   (int)fromSignature.sensorData().keypoints3D().size());
 				}
 				kptsFrom3D = _detectorFrom->generateKeypoints3D(fromSignature.sensorData(), kptsFrom);
 				UDEBUG("generated kptsFrom3D=%d", (int)kptsFrom3D.size());
@@ -978,7 +1119,10 @@ Transform RegistrationVis::computeTransformationImpl(
 			UDEBUG("descriptorsTo=%d", descriptorsTo.rows);
 			UDEBUG("orignalWordsFromIds=%d", (int)orignalWordsFromIds.size());
 
+			featuresTime = featuresTimer.ticks();
+
 			// We have all data we need here, so match!
+			UTimer matchingTimer;
 			if(descriptorsFrom.rows > 0 && descriptorsTo.rows > 0)
 			{
 				std::vector<CameraModel> models;
@@ -1032,13 +1176,13 @@ Transform RegistrationVis::computeTransformationImpl(
 					for(size_t m=0; m<models.size(); ++m)
 					{
 						Transform guessCameraRef = (guess * models[m].localTransform()).inverse();
-						cv::Mat R = (cv::Mat_<double>(3,3) <<
+						cv::Mat R = cv::Mat_<double>({3,3}, {
 								(double)guessCameraRef.r11(), (double)guessCameraRef.r12(), (double)guessCameraRef.r13(),
 								(double)guessCameraRef.r21(), (double)guessCameraRef.r22(), (double)guessCameraRef.r23(),
-								(double)guessCameraRef.r31(), (double)guessCameraRef.r32(), (double)guessCameraRef.r33());
+								(double)guessCameraRef.r31(), (double)guessCameraRef.r32(), (double)guessCameraRef.r33()});
 						cv::Mat rvec(1,3, CV_64FC1);
 						cv::Rodrigues(R, rvec);
-						cv::Mat tvec = (cv::Mat_<double>(1,3) << (double)guessCameraRef.x(), (double)guessCameraRef.y(), (double)guessCameraRef.z());
+						cv::Mat tvec = cv::Mat_<double>({1,3}, {(double)guessCameraRef.x(), (double)guessCameraRef.y(), (double)guessCameraRef.z()});
 						cv::Mat K = models[m].K();
 						std::vector<cv::Point2f> projected;
 						cv::projectPoints(kptsFrom3D, rvec, tvec, K, cv::Mat(), projected);
@@ -1077,27 +1221,33 @@ Transform RegistrationVis::computeTransformationImpl(
 							added.size(), duplicates);
 					if(cornersProjected.size())
 					{
+						// Brute force cross check (5) of a single query is just its nearest
+						// neighbor: no NNDR test. Otherwise brute force knn with NNDR test.
+						const float nndr = _nnType == 5 ? 0.0f : _nndr;
 						if(_guessMatchToProjection)
 						{
 							UDEBUG("match frame to projected");
-							// Create kd-tree for projected keypoints
-							rtflann::Matrix<float> cornersProjectedMat((float*)cornersProjected.data(), cornersProjected.size(), 2);
-							rtflann::Index<rtflann::L2_Simple<float> > index(cornersProjectedMat, rtflann::KDTreeIndexParams());
-							index.buildIndex();
+							// Index the projected keypoints. A rebalancing factor of 1:
+							// the index is thrown away with the frame, nothing is ever
+							// added to or removed from it. cv::Point2f being two floats,
+							// the points are indexed where they are.
+							cv::Mat cornersProjectedMat((int)cornersProjected.size(), 2, CV_32FC1, (void*)cornersProjected.data());
+							FlannIndex flannIndex;
+							flannIndex.buildIndex(FlannIndex::NANOFLANN_INDEX_KDTREE_SINGLE, cornersProjectedMat, false, 1.0f);
 
 							std::vector< std::vector<size_t> > indices;
 							std::vector<std::vector<float> > dists;
 							float radius = (float)_guessWinSize; // pixels
 							std::vector<cv::Point2f> pointsTo;
 							cv::KeyPoint::convert(kptsTo, pointsTo);
-							rtflann::Matrix<float> pointsToMat((float*)pointsTo.data(), pointsTo.size(), 2);
-							index.radiusSearch(pointsToMat, indices, dists, radius*radius, rtflann::SearchParams());
+							cv::Mat pointsToMat((int)pointsTo.size(), 2, CV_32FC1, (void*)pointsTo.data());
+							flannIndex.radiusSearch(pointsToMat, indices, dists, radius);
 
-							UASSERT(indices.size() == pointsToMat.rows);
+							UASSERT(indices.size() == (size_t)pointsToMat.rows);
 							UASSERT(descriptorsFrom.cols == descriptorsTo.cols);
 							UASSERT(descriptorsFrom.rows == (int)kptsFrom.size());
 							UASSERT((int)pointsToMat.rows == descriptorsTo.rows);
-							UASSERT(pointsToMat.rows == kptsTo.size());
+							UASSERT(pointsToMat.rows == (int)kptsTo.size());
 							UDEBUG("radius search done for guess");
 
 							// Process results (Nearest Neighbor Distance Ratio)
@@ -1105,47 +1255,24 @@ Transform RegistrationVis::computeTransformationImpl(
 							std::map<int,int> addedWordsFrom; //<id, index>
 							std::map<int, int> duplicates; //<fromId, toId>
 							int newWords = 0;
-							cv::Mat descriptors(10, descriptorsTo.cols, descriptorsTo.type());
-							for(unsigned int i = 0; i < pointsToMat.rows; ++i)
+							// The projected words that a keypoint of the frame was found
+							// near, as the other branch collects them: several keypoints
+							// can be near the same one, hence the set. OdometryF2M uses
+							// them to know which words of its map are still seen.
+							std::set<int> projectedIDs;
+							for(int i = 0; i < pointsToMat.rows; ++i)
 							{
+								for(unsigned int j=0; j<indices[i].size(); ++j)
+								{
+									const int projectedIndexFrom = projectedIndexToDescIndex[indices[i].at(j)];
+									projectedIDs.insert(!orignalWordsFromIds.empty()?
+											orignalWordsFromIds[projectedIndexFrom]:projectedIndexFrom);
+								}
+
 								int matchedIndex = -1;
 								if(indices[i].size() >= 2)
 								{
-									std::vector<int> descriptorsIndices(indices[i].size());
-									int oi=0;
-									if((int)indices[i].size() > descriptors.rows)
-									{
-										descriptors.resize(indices[i].size());
-									}
-									for(unsigned int j=0; j<indices[i].size(); ++j)
-									{
-										descriptorsFrom.row(projectedIndexToDescIndex[indices[i].at(j)]).copyTo(descriptors.row(oi));
-										descriptorsIndices[oi++] = indices[i].at(j);
-									}
-									descriptorsIndices.resize(oi);
-									UASSERT(oi >=2);
-
-									cv::BFMatcher matcher(descriptors.type()==CV_8U?cv::NORM_HAMMING:cv::NORM_L2SQR, _nnType == 5);
-									if(_nnType == 5) // bruteforce cross check
-									{
-										std::vector<cv::DMatch> matches;
-										matcher.match(descriptorsTo.row(i), cv::Mat(descriptors, cv::Range(0, oi)), matches);
-										if(!matches.empty())
-										{
-											matchedIndex = descriptorsIndices.at(matches.at(0).trainIdx);
-										}
-									}
-									else // bruteforce knn
-									{
-										std::vector<std::vector<cv::DMatch> > matches;
-										matcher.knnMatch(descriptorsTo.row(i), cv::Mat(descriptors, cv::Range(0, oi)), matches, 2);
-										UASSERT(matches.size() == 1);
-										UASSERT(matches[0].size() == 2);
-										if(matches[0].at(0).distance < _nndr * matches[0].at(1).distance)
-										{
-											matchedIndex = descriptorsIndices.at(matches[0].at(0).trainIdx);
-										}
-									}
+									matchedIndex = matchNearestDescriptor(descriptorsTo, i, descriptorsFrom, indices[i], &projectedIndexToDescIndex, nndr);
 								}
 								else if(indices[i].size() == 1)
 								{
@@ -1198,9 +1325,10 @@ Transform RegistrationVis::computeTransformationImpl(
 									++newWords;
 								}
 							}
-							UDEBUG("addedWordsFrom=%d/%d (duplicates=%d, newWords=%d), kptsTo=%d, wordsTo=%d, words3From=%d",
+							info.projectedIDs = std::vector<int>(projectedIDs.begin(), projectedIDs.end());
+							UDEBUG("addedWordsFrom=%d/%d (duplicates=%d, newWords=%d), kptsTo=%d, wordsTo=%d, words3From=%d, projectedIDs=%d",
 								(int)addedWordsFrom.size(), (int)cornersProjected.size(), (int)duplicates.size(), newWords,
-								(int)kptsTo.size(), (int)wordsTo.size(), (int)words3From.size());
+								(int)kptsTo.size(), (int)wordsTo.size(), (int)words3From.size(), (int)info.projectedIDs.size());
 
 							// create fake ids for not matched words from "from"
 							int addWordsFromNotMatched = 0;
@@ -1222,33 +1350,35 @@ Transform RegistrationVis::computeTransformationImpl(
 						else
 						{
 							UDEBUG("match projected to frame");
+							// Index the frame's keypoints. A rebalancing factor of 1:
+							// the index is thrown away with the frame, nothing is ever
+							// added to or removed from it. cv::Point2f being two floats,
+							// the points are indexed where they are.
 							std::vector<cv::Point2f> pointsTo;
 							cv::KeyPoint::convert(kptsTo, pointsTo);
-							rtflann::Matrix<float> pointsToMat((float*)pointsTo.data(), pointsTo.size(), 2);
-							rtflann::Index<rtflann::L2_Simple<float> > index(pointsToMat, rtflann::KDTreeIndexParams());
-							index.buildIndex();
+							cv::Mat pointsToMat((int)pointsTo.size(), 2, CV_32FC1, (void*)pointsTo.data());
+							FlannIndex flannIndex;
+							flannIndex.buildIndex(FlannIndex::NANOFLANN_INDEX_KDTREE_SINGLE, pointsToMat, false, 1.0f);
 
-							std::vector< std::vector<size_t> > indices;
-							std::vector<std::vector<float> > dists;
+							cv::Mat queryMat((int)cornersProjected.size(), 2, CV_32FC1, (void*)cornersProjected.data());
+
+							std::vector<std::vector<size_t>> indices;
+							std::vector<std::vector<float>> dists;
 							float radius = (float)_guessWinSize; // pixels
-							rtflann::Matrix<float> cornersProjectedMat((float*)cornersProjected.data(), cornersProjected.size(), 2);
-							index.radiusSearch(cornersProjectedMat, indices, dists, radius*radius, rtflann::SearchParams(32, 0, false));
 
-							UASSERT(indices.size() == cornersProjectedMat.rows);
-							UASSERT(descriptorsFrom.cols == descriptorsTo.cols);
-							UASSERT(descriptorsFrom.rows == (int)kptsFrom.size());
+							flannIndex.radiusSearch(queryMat, indices, dists, radius, 0, 32, 0.0, false);
+
+							UASSERT(indices.size() == cornersProjected.size());
 							UASSERT((int)pointsToMat.rows == descriptorsTo.rows);
-							UASSERT(pointsToMat.rows == kptsTo.size());
+							UASSERT(pointsToMat.rows == (int)kptsTo.size());
 							UDEBUG("radius search done for guess");
-
+							
 							// Process results (Nearest Neighbor Distance Ratio)
 							std::set<int> addedWordsTo;
 							std::set<int> addedWordsFrom;
 							double bruteForceTotalTime = 0.0;
-							double bruteForceDescCopy = 0.0;
 							UTimer bruteForceTimer;
-							cv::Mat descriptors(10, descriptorsTo.cols, descriptorsTo.type());
-							for(unsigned int i = 0; i < cornersProjectedMat.rows; ++i)
+							for(unsigned int i = 0; i < cornersProjected.size(); ++i)
 							{
 								int matchedIndexFrom = projectedIndexToDescIndex[i];
 
@@ -1263,42 +1393,8 @@ Transform RegistrationVis::computeTransformationImpl(
 									if(indices[i].size() >= 2)
 									{
 										bruteForceTimer.restart();
-										std::vector<int> descriptorsIndices(indices[i].size());
-										int oi=0;
-										if((int)indices[i].size() > descriptors.rows)
-										{
-											descriptors.resize(indices[i].size());
-										}
-										for(unsigned int j=0; j<indices[i].size(); ++j)
-										{
-											descriptorsTo.row(indices[i].at(j)).copyTo(descriptors.row(oi));
-											descriptorsIndices[oi++] = indices[i].at(j);
-										}
-										bruteForceDescCopy += bruteForceTimer.ticks();
-										UASSERT(oi >=2);
-
-										cv::BFMatcher matcher(descriptors.type()==CV_8U?cv::NORM_HAMMING:cv::NORM_L2SQR, _nnType==5);
-										if(_nnType==5) // bruteforce cross check
-										{
-											std::vector<cv::DMatch> matches;
-											matcher.match(descriptorsFrom.row(matchedIndexFrom), cv::Mat(descriptors, cv::Range(0, oi)), matches);
-											if(!matches.empty())
-											{
-												matchedIndexTo = descriptorsIndices.at(matches.at(0).trainIdx);
-											}
-										}
-										else // bruteforce knn
-										{
-											std::vector<std::vector<cv::DMatch> > matches;
-											matcher.knnMatch(descriptorsFrom.row(matchedIndexFrom), cv::Mat(descriptors, cv::Range(0, oi)), matches, 2);
-											UASSERT(matches.size() == 1);
-											UASSERT(matches[0].size() == 2);
-											bruteForceTotalTime+=bruteForceTimer.elapsed();
-											if(matches[0].at(0).distance < _nndr * matches[0].at(1).distance)
-											{
-												matchedIndexTo = descriptorsIndices.at(matches[0].at(0).trainIdx);
-											}
-										}
+										matchedIndexTo = matchNearestDescriptor(descriptorsFrom, matchedIndexFrom, descriptorsTo, indices[i], 0, nndr);
+										bruteForceTotalTime+=bruteForceTimer.elapsed();
 									}
 									else if(indices[i].size() == 1)
 									{
@@ -1331,7 +1427,7 @@ Transform RegistrationVis::computeTransformationImpl(
 									}
 								}
 							}
-							UDEBUG("bruteForceDescCopy=%fs, bruteForceTotalTime=%fs", bruteForceDescCopy, bruteForceTotalTime);
+							UDEBUG("bruteForceTotalTime=%fs", bruteForceTotalTime);
 
 							// create fake ids for not matched words from "from"
 							for(unsigned int i=0; i<kptsFrom3D.size(); ++i)
@@ -1382,11 +1478,16 @@ Transform RegistrationVis::computeTransformationImpl(
 					// match between all descriptors
 					std::list<int> fromWordIds;
 					std::list<int> toWordIds;
+					// The learned matchers (PyMatcher, OnnxMatcher) need float
+					// descriptors and the image size, brute force is used otherwise.
+					bool learnedMatcher = false;
 #ifdef RTABMAP_PYTHON
-					if(_nnType == 5 || (_nnType == 6 && _pyMatcher) || _nnType==7)
-#else
-					if(_nnType == 5 || _nnType == 7) // bruteforce cross check or GMS
+					learnedMatcher = learnedMatcher || (_nnType == 6 && _pyMatcher);
 #endif
+#ifdef RTABMAP_ONNXRUNTIME
+					learnedMatcher = learnedMatcher || (_nnType == 10 && _onnxMatcher);
+#endif
+					if(_nnType == 5 || _nnType == 7 || learnedMatcher) // bruteforce cross check, GMS or learned matcher
 					{
 						std::vector<int> fromWordIdsV(descriptorsFrom.rows);
 						for (int i = 0; i < descriptorsFrom.rows; ++i)
@@ -1403,27 +1504,58 @@ Transform RegistrationVis::computeTransformationImpl(
 						{
 							std::vector<int> toWordIdsV(descriptorsTo.rows, 0);
 							std::vector<cv::DMatch> matches;
-#ifdef RTABMAP_PYTHON
-							if(_nnType == 6 && _pyMatcher &&
+							bool matched = false;
+							if(learnedMatcher &&
 								descriptorsTo.cols == descriptorsFrom.cols &&
 								descriptorsTo.rows == (int)kptsTo.size() &&
 								descriptorsTo.type() == CV_32F &&
 								descriptorsFrom.type() == CV_32F &&
 								descriptorsFrom.rows == (int)kptsFrom.size() &&
-								models.size() == 1)
+								!models.empty() &&
+								models[0].imageSize().width > 0 &&
+								models[0].imageSize().height > 0)
 							{
-								UDEBUG("Python matching");
-								matches = _pyMatcher->match(descriptorsTo, descriptorsFrom, kptsTo, kptsFrom, models[0].imageSize());
-							}
-							else
-							{
-								if(_nnType == 6 && _pyMatcher)
+								// With multiple cameras, the keypoints are in the side-by-side image:
+								// all the cameras are matched at once, like a wide image.
+								cv::Size imageSizeTo(models[0].imageSize().width * (int)models.size(), models[0].imageSize().height);
+#ifdef RTABMAP_PYTHON
+								if(_nnType == 6)
 								{
-									UDEBUG("Invalid inputs for Python matching (desc type=%d, only float descriptors supported, multicam not supported), doing bruteforce matching instead.", descriptorsFrom.type());
+									UDEBUG("Python matching");
+									matches = _pyMatcher->match(descriptorsTo, descriptorsFrom, kptsTo, kptsFrom, imageSizeTo);
+									matched = true;
 								}
-#else
-							{
 #endif
+#ifdef RTABMAP_ONNXRUNTIME
+								if(_nnType == 10)
+								{
+									cv::Size imageSizeFrom = imageFrom.size();
+									if(imageSizeFrom.height == 0 || imageSizeFrom.width == 0)
+									{
+										if(fromSignature.sensorData().cameraModels().size())
+										{
+											imageSizeFrom = fromSignature.sensorData().cameraModels()[0].imageSize();
+											imageSizeFrom.width *= (int)fromSignature.sensorData().cameraModels().size();
+										}
+										else if(fromSignature.sensorData().stereoCameraModels().size())
+										{
+											imageSizeFrom = fromSignature.sensorData().stereoCameraModels()[0].left().imageSize();
+											imageSizeFrom.width *= (int)fromSignature.sensorData().stereoCameraModels().size();
+										}
+									}
+									UDEBUG("ONNX matching");
+									matches = _onnxMatcher->match(descriptorsTo, descriptorsFrom, kptsTo, kptsFrom, imageSizeTo, imageSizeFrom);
+									matched = true;
+								}
+#endif
+							}
+							if(!matched)
+							{
+								if(learnedMatcher)
+								{
+									UDEBUG("Invalid inputs for %s matching (desc type=%d, only float descriptors supported, image size required), doing bruteforce matching instead.",
+											getNNTypeName(_nnType).c_str(), descriptorsFrom.type());
+								}
 								bool doCrossCheck = true;
 #ifdef HAVE_OPENCV_XFEATURES2D
 #if CV_MAJOR_VERSION > 3 || (CV_MAJOR_VERSION==3 && CV_MINOR_VERSION >=4 && CV_SUBMINOR_VERSION >= 1)
@@ -1561,6 +1693,7 @@ Transform RegistrationVis::computeTransformationImpl(
 					}
 				}
 			}
+			matchingTime = matchingTimer.ticks();
 		}
 
 		fromSignature.setWords(wordsFrom, wordsKptsFrom, words3From, wordsDescFrom);
@@ -1570,6 +1703,7 @@ Transform RegistrationVis::computeTransformationImpl(
 	/////////////////////
 	// Motion estimation
 	/////////////////////
+	UTimer motionTimer;
 	Transform transform;
 	cv::Mat covariance = cv::Mat::eye(6,6,CV_64FC1);
 	int inliersCount = 0;
@@ -1596,6 +1730,8 @@ Transform RegistrationVis::computeTransformationImpl(
 			{
 				UASSERT((fromSignature.sensorData().stereoCameraModels().size() == 1 && fromSignature.sensorData().stereoCameraModels()[0].isValidForProjection()) || (fromSignature.sensorData().cameraModels().size() == 1 && fromSignature.sensorData().cameraModels()[0].isValidForProjection()));
 				const CameraModel & cameraModel = fromSignature.sensorData().stereoCameraModels().size()?fromSignature.sensorData().stereoCameraModels()[0].left():fromSignature.sensorData().cameraModels()[0];
+				// "to" camera model may not be the same (e.g., camera moved relative to the base between both signatures)
+				const CameraModel & cameraModelTo = toSignature.sensorData().stereoCameraModels().size()?toSignature.sensorData().stereoCameraModels()[0].left():toSignature.sensorData().cameraModels()[0];
 
 				// we only need the camera transform, send guess words3 for scale estimation
 				Transform cameraTransform;
@@ -1622,6 +1758,7 @@ Transform RegistrationVis::computeTransformationImpl(
 						wordsA,
 						wordsB,
 						cameraModel,
+						cameraModelTo,
 						cameraTransform,
 						_PnPReprojError,
 						0.99f,
@@ -1651,26 +1788,26 @@ Transform RegistrationVis::computeTransformationImpl(
 						else
 						{
 							msg = uFormat("Variance is too high! (Max %s=%f, variance=%f)", Parameters::kVisEpipolarGeometryVar().c_str(), _epipolarGeometryVar, variance);
-							UINFO(msg.c_str());
+							UDEBUG("%s", msg.c_str());
 						}
 					}
 					else
 					{
 						msg = uFormat("Not enough inliers %d < %d", (int)inliers3D.size(), _minInliers);
-						UINFO(msg.c_str());
+						UDEBUG("%s", msg.c_str());
 					}
 				}
 				else
 				{
 					msg = uFormat("No camera transform found");
-					UINFO(msg.c_str());
+					UDEBUG("%s", msg.c_str());
 				}
 			}
 			else 
 			{
 				msg = uFormat("No enough features < %s=%d (from=%d to=%d)", 
 					Parameters::kVisMinInliers().c_str(), _minInliers, (int)fromSignature.getWords().size(), (int)toSignature.getWords().size());
-				UWARN(msg.c_str());
+				UWARN("%s", msg.c_str());
 			}
 		}
 		else if(_estimationType == 1) // PnP
@@ -1682,7 +1819,7 @@ Transform RegistrationVis::computeTransformationImpl(
 				UERROR("Calibrated camera required. Id=%d Models=%d StereoModels=%d weight=%d",
 						toSignature.id(),
 						(int)toSignature.sensorData().cameraModels().size(),
-						toSignature.sensorData().stereoCameraModels().size(),
+						(int)toSignature.sensorData().stereoCameraModels().size(),
 						toSignature.getWeight());
 			}
 #ifndef RTABMAP_OPENGV
@@ -1801,7 +1938,7 @@ Transform RegistrationVis::computeTransformationImpl(
 					{
 						msg = uFormat("Not enough inliers %d/%d (matches=%d) between %d and %d",
 								(int)inliers.size(), _minInliers, (int)matches.size(), fromSignature.id(), toSignature.id());
-						UINFO(msg.c_str());
+						UDEBUG("%s", msg.c_str());
 					}
 					else if(this->force3DoF())
 					{
@@ -1812,7 +1949,7 @@ Transform RegistrationVis::computeTransformationImpl(
 				{
 					msg = uFormat("Not enough features in images (old=%d, new=%d, min=%d)",
 							(int)fromSignature.getWords3().size(), (int)toSignature.getWords().size(), _minInliers);
-					UINFO(msg.c_str());
+					UDEBUG("%s", msg.c_str());
 				}
 			}
 
@@ -1855,7 +1992,7 @@ Transform RegistrationVis::computeTransformationImpl(
 				{
 					msg = uFormat("Not enough inliers %d/%d (matches=%d) between %d and %d",
 							(int)inliers.size(), _minInliers, (int)matches.size(), fromSignature.id(), toSignature.id());
-					UINFO(msg.c_str());
+					UDEBUG("%s", msg.c_str());
 				}
 				else if(this->force3DoF())
 				{
@@ -1866,10 +2003,11 @@ Transform RegistrationVis::computeTransformationImpl(
 			{
 				msg = uFormat("Not enough 3D features in images (old=%d, new=%d, min=%d)",
 						(int)fromSignature.getWords3().size(), (int)toSignature.getWords3().size(), _minInliers);
-				UINFO(msg.c_str());
+				UDEBUG("%s", msg.c_str());
 			}
 		}
 
+		motionEstimationTime = motionTimer.ticks();
 		if(_bundleAdjustment > 0 &&
 			_estimationType < 2 &&
 			!transform.isNull() &&
@@ -1880,7 +2018,10 @@ Transform RegistrationVis::computeTransformationImpl(
 			(toSignature.sensorData().stereoCameraModels().size() >= 1 || toSignature.sensorData().cameraModels().size() >= 1))
 		{
 			UDEBUG("Refine with bundle adjustment");
-			Optimizer * sba = Optimizer::create(_bundleAdjustment==3?Optimizer::kTypeCeres:_bundleAdjustment==2?Optimizer::kTypeCVSBA:Optimizer::kTypeG2O, _bundleParameters);
+			// _bundleAdjustment matches the Optimizer/Strategy parameter 1:1
+			// (1=g2o, 2=GTSAM, 3=Ceres, 4=cvsba); 0 was filtered out above.
+			Optimizer * sba = Optimizer::create(
+					static_cast<Optimizer::Type>(_bundleAdjustment), _bundleParameters);
 
 			std::map<int, Transform> poses;
 			std::multimap<int, Link> links;
@@ -1959,7 +2100,7 @@ Transform RegistrationVis::computeTransformationImpl(
 			models.insert(std::make_pair(2, cameraModelsTo));
 
 			std::map<int, std::map<int, FeatureBA> > wordReferences;
-			std::set<int> sbaOutliers;
+			BAOutliers sbaOutliers;
 			UDEBUG("");
 			for(unsigned int i=0; i<inliers.size(); ++i)
 			{
@@ -2036,25 +2177,35 @@ Transform RegistrationVis::computeTransformationImpl(
 			{
 				UDEBUG("Pose optimization: %s -> %s", transform.prettyPrint().c_str(), optimizedPoses.rbegin()->second.prettyPrint().c_str());
 
-				if(sbaOutliers.size())
+				int sbaOutliersCount = 0;
+				for(unsigned int i=0; i<inliers.size(); ++i)
+				{
+					BAOutliers::const_iterator iter = sbaOutliers.find(inliers[i]);
+					if(iter != sbaOutliers.end() && iter->second.find(2) != iter->second.end())
+					{
+						++sbaOutliersCount;
+					}
+				}
+				if(sbaOutliersCount)
 				{
 					std::vector<int> newInliers(inliers.size());
 					int oi=0;
 					for(unsigned int i=0; i<inliers.size(); ++i)
 					{
-						if(sbaOutliers.find(inliers[i]) == sbaOutliers.end())
+						BAOutliers::const_iterator iter = sbaOutliers.find(inliers[i]);
+						if(iter == sbaOutliers.end() || iter->second.find(2) == iter->second.end())
 						{
 							newInliers[oi++] = inliers[i];
 						}
 					}
 					newInliers.resize(oi);
-					UDEBUG("BA outliers ratio %f", float(sbaOutliers.size())/float(inliers.size()));
+					UDEBUG("BA outliers ratio %f", float(sbaOutliersCount)/float(inliers.size()));
 					inliers = newInliers;
 				}
 				if((int)inliers.size() < _minInliers)
 				{
 					msg = uFormat("Not enough inliers after bundle adjustment %d/%d (matches=%d) between %d and %d",
-							(int)inliers.size(), _minInliers, (int)inliers.size()+sbaOutliers.size(), fromSignature.id(), toSignature.id());
+							(int)inliers.size(), _minInliers, (int)(int)inliers.size()+sbaOutliersCount, fromSignature.id(), toSignature.id());
 					transform.setNull();
 				}
 				else
@@ -2081,6 +2232,7 @@ Transform RegistrationVis::computeTransformationImpl(
 				transform.setNull();
 			}
 		}
+		bundleAdjustmentTime = motionTimer.ticks();
 
 		info.inliersIDs = inliers;
 		info.matchesIDs = matches;
@@ -2163,7 +2315,7 @@ Transform RegistrationVis::computeTransformationImpl(
 
 				if(info.inliersMeanDistance > _maxInliersMeanDistance)
 				{
-					msg = uFormat("The mean distance of the inliers is over %s threshold (%f)",
+					msg = uFormat("The mean distance of the inliers (%f) is over %s threshold (%f)",
 							info.inliersMeanDistance, Parameters::kVisMeanInliersDistance().c_str(), _maxInliersMeanDistance);
 					transform.setNull();
 				}
@@ -2172,7 +2324,7 @@ Transform RegistrationVis::computeTransformationImpl(
 			if(!transform.isNull() && !pcaData.empty())
 			{
 				cv::Mat pcaEigenVectors, pcaEigenValues;
-				cv::PCA pca_analysis(pcaData, cv::Mat(), CV_PCA_DATA_AS_ROW);
+				cv::PCA pca_analysis(pcaData, cv::Mat(), cv::PCA::DATA_AS_ROW);
 				// We take the second eigen value
 				info.inliersDistribution = pca_analysis.eigenvalues.at<float>(0, 1);
 
@@ -2195,6 +2347,10 @@ Transform RegistrationVis::computeTransformationImpl(
 				(int)toSignature.getWords().size(), toSignature.sensorData().imageRaw().empty()?1:0);
 	}
 
+	info.featuresTime = featuresTime;
+	info.matchingTime = matchingTime;
+	info.motionEstimationTime = motionEstimationTime;
+	info.bundleAdjustmentTime = bundleAdjustmentTime;
 	info.inliers = inliersCount;
 	info.inliersRatio = !toSignature.getWords().empty()?float(inliersCount)/float(toSignature.getWords().size()):0;
 	info.matches = matchesCount;

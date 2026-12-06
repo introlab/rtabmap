@@ -138,6 +138,22 @@ bool LaserScan::isScanHasRing(const Format & format)
 	return format==kXYZIRT;
 }
 
+float LaserScan::packRGB(unsigned char r, unsigned char g, unsigned char b)
+{
+	int rgb = ((int)r) << 16 | ((int)g) << 8 | ((int)b);
+	float f;
+    std::memcpy(&f, &rgb, sizeof(float));
+	return f;
+}
+void LaserScan::unpackRGB(float rgb, unsigned char & r, unsigned char & g, unsigned char & b)
+{
+	int * ptrInt = (int*)&rgb;
+	b = (unsigned char)(*ptrInt & 0xFF);
+	g = (unsigned char)((*ptrInt >> 8) & 0xFF);
+	r = (unsigned char)((*ptrInt >> 16) & 0xFF);
+}
+
+
 LaserScan LaserScan::backwardCompatibility(
 		const cv::Mat & oldScanFormat,
 		int maxPoints,
@@ -453,10 +469,28 @@ LaserScan LaserScan::densify() const
 
 float & LaserScan::field(unsigned int pointIndex, unsigned int channelOffset)
 {
-	UASSERT(pointIndex < (unsigned int)data_.total());
 	UASSERT(channelOffset < (unsigned int)data_.channels());
+	return point(pointIndex)[channelOffset];
+}
+
+float LaserScan::field(unsigned int pointIndex, unsigned int channelOffset) const
+{
+	UASSERT(channelOffset < (unsigned int)data_.channels());
+	return point(pointIndex)[channelOffset];
+}
+
+const float * LaserScan::point(unsigned int pointIndex) const
+{
+	UASSERT(pointIndex < (unsigned int)data_.total());
 	unsigned int row = pointIndex / data_.cols;
-	return data_.ptr<float>(row, pointIndex - row * data_.cols)[channelOffset];
+	return data_.ptr<float>(row, pointIndex - row * data_.cols);
+}
+
+float * LaserScan::point(unsigned int pointIndex)
+{
+	UASSERT(pointIndex < (unsigned int)data_.total());
+	unsigned int row = pointIndex / data_.cols;
+	return data_.ptr<float>(row, pointIndex - row * data_.cols);
 }
 
 LaserScan & LaserScan::operator+=(const LaserScan & scan)

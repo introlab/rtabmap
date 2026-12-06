@@ -1,26 +1,34 @@
 /*
-*  utilite is a cross-platform library with
-*  useful utilities for fast and small developing.
-*  Copyright (C) 2010  Mathieu Labbe
-*
-*  utilite is free library: you can redistribute it and/or modify
-*  it under the terms of the GNU Lesser General Public License as published by
-*  the Free Software Foundation, either version 3 of the License, or
-*  (at your option) any later version.
-*
-*  utilite is distributed in the hope that it will be useful,
-*  but WITHOUT ANY WARRANTY; without even the implied warranty of
-*  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-*  GNU Lesser General Public License for more details.
-*
-*  You should have received a copy of the GNU Lesser General Public License
-*  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+Copyright (c) 2010, Mathieu Labbe
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the copyright holders nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #ifndef UTILITE_H
 #define UTILITE_H
 
-/** \mainpage UtiLite
+/** \defgroup UtiLite
   *
   * \section intro Introduction
   * <a href="http://utilite.googlecode.com">UtiLite</a> is a simple library to create small cross-platform
@@ -29,7 +37,7 @@
   *
   * UtiLite provides a utility application called \ref uResourceGeneratorPage "uResourceGenerator" to generate resources to include in an executable. For example:
   * @code
-  * $ ./uresourcegenerator DatabaseSchema.sql
+  * $ rtabmap-res_tool DatabaseSchema.sql
   * @endcode
   * This will generate a HEX file "DatabaseSchema_sql.h" which can be included in source files.
   * Data of the file is global and can be accessed by the generated const char * DATABASESCHEMA_SQL.
@@ -43,7 +51,6 @@
   * std::vector<char> bytes = uHex2Bytes(hex);
   * @endcode
   *
-  * A generated \ref findUtilitePage "FindUtiLite.cmake" is also provided for easy linking with the library.
   *
   *
   * \section logger ULogger
@@ -163,47 +170,12 @@
   * \section processinfo UProcessInfo
   * This class can be used to get the process memory usage: UProcessInfo::getMemoryUsage().
   *
-  * \section qtLib Qt Widgets (libutilite_qt.so : OPTIONAL)
-  * If Qt is found on the system, the UtiLite Qt library (libutilite_qt.so, libutilite_qt.dll) with
-  * useful widgets is built. Use class UPlot to create a plot like MATLAB, and incrementally add
-  * new values like a scope. USpectrogram is used to
-  * show audio frequency frames.
-  * - UPlot,
-  * - USpectrogram,
-  * - UImageView.
-  * @image html UPlot.gif
-  * @image html USpectrogram.png
-  *
-  * \section audioLib Audio stuff (libutilite_audio.so : OPTIONAL)
-  * If FMOD is found on the system, the UtiLite audio
-  * library is built (libutilite_audio.so, libutilite_audio.dll). It is a wrapper
-  * of FMOD methods with a convenient interface to extract audio frames.
-  * - UAudioCapture,
-  * - UAudioCaptureFile,
-  * - UAudioCaptureMic,
-  * - UAudioCaptureFFT,
-  * - UAudioPlayer,
-  * - UAudioPlayerTone,
-  * - UWav,
-  * - UMp3Encoder (only if Lame is also found on the system).
-  *
-  * \section cvLib OpenCV stuff (libutilite_cv.so : OPTIONAL)
-  * If OpenCV is found on the system, the UtiLite cv
-  * library is built (libutilite_cv.so, libutilite_cv.dll). It provides
-  * image capture classes used to read from a webcam, a video file
-  * or a directory of images. If UtiLite is also built with Qt, a
-  * convenient function uCvMat2QImage() can be used to convert a cv::Mat
-  * image to a QImage.
-  * - UVideoCapture,
-  * - UImageFolderCapture,
-  * - UColorTable,
-  * - uCvMat2QImage() (only if Qt is also found on the system).
   */
 
 /*! \page uResourceGeneratorPage uResourceGenerator
  * UtiLite provides a utility application called \ref uResourceGeneratorPage "uResourceGenerator" to generate resources to include in an executable. For example:
  * @code
- * $ ./uresourcegenerator DatabaseSchema.sql
+ * $ rtabmap-res_tool DatabaseSchema.sql
  * @endcode
  * This will generate a HEX file "DatabaseSchema_sql.h" which can be included in source files.
  * Data of the file is global and can be accessed by the generated const char * DATABASESCHEMA_SQL.
@@ -221,7 +193,7 @@
  * @code
  * ADD_CUSTOM_COMMAND(
  *    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/DatabaseSchema_sql.h
- *    COMMAND ${URESOURCEGENERATOR_EXEC} -n my_namespace -p ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/DatabaseSchema.sql
+ *    COMMAND ${RTABMAP_RES_TOOL} -n my_namespace -p ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/DatabaseSchema.sql
  *    COMMENT "[Creating database resource]"
  *    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/DatabaseSchema.sql
  * )
@@ -231,7 +203,9 @@
  * ADD_LIBRARY(mylib ${SRC_FILES} ${RESOURCES})
  * ADD_EXECUTABLE(myexecutable ${SRC_FILES} ${RESOURCES})
  * @endcode
- * The variable URESOURCEGENERATOR_EXEC is set when FIND_PACKAGE(UtiLite) is done, you would need to add \ref findUtilitePage "FindUtiLite.cmake".
+ * The tool is installed as `rtabmap-res_tool`. It is not exported by FIND_PACKAGE(RTABMap),
+ * so locate it with FIND_PROGRAM(RTABMAP_RES_TOOL rtabmap-res_tool). Inside RTAB-Map's own
+ * build, the `res_tool` CMake target can be used directly as the COMMAND instead.
  */
 
 #include "rtabmap/utilite/UStl.h"

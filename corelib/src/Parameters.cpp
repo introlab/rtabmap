@@ -172,7 +172,9 @@ bool Parameters::isFeatureParameter(const std::string & parameter)
 			group.compare("KAZE") == 0 ||
 			group.compare("SuperPoint") == 0 ||
 			group.compare("SuperPointRpautrat") == 0 ||
-			group.compare("PyDetector") == 0;
+			group.compare("PyDetector") == 0 ||
+			group.compare("OnnxDetector") == 0 ||
+			group.compare("Onnx") == 0;
 }
 
 rtabmap::ParametersMap Parameters::getDefaultOdometryParameters(bool stereo, bool vis, bool icp)
@@ -191,7 +193,7 @@ rtabmap::ParametersMap Parameters::getDefaultOdometryParameters(bool stereo, boo
 			group.compare("Optimizer") == 0 ||
 			group.compare("g2o") == 0 ||
 			group.compare("GTSAM") == 0 ||
-			(vis && (group.compare("Vis") == 0 || group.compare("PyMatcher") == 0 || group.compare("GMS") == 0)) ||
+			(vis && (group.compare("Vis") == 0 || group.compare("PyMatcher") == 0 || group.compare("GMS") == 0 || group.compare("OnnxMatcher") == 0)) ||
 			iter->first.compare(kRtabmapPublishRAMUsage())==0 ||
 			iter->first.compare(kRtabmapImagesAlreadyRectified())==0 ||
 			iter->first.compare(kKpByteToFloat())==0)
@@ -243,6 +245,13 @@ const std::map<std::string, std::pair<bool, std::string> > & Parameters::getRemo
 
 		// 0.23.7
 		removedParameters_.insert(std::make_pair("Marker/CornerRefinementMethod", std::make_pair(true, Parameters::kMarkerOpenCVCornerRefinementMethod())));
+
+		// BA tunables moved from g2o/ namespace to Optimizer/ since they
+		// now apply to g2o, GTSAM, and Ceres backends.
+		removedParameters_.insert(std::make_pair("g2o/PixelVariance",     std::make_pair(true, Parameters::kOptimizerPixelVariance())));
+		removedParameters_.insert(std::make_pair("g2o/DisparityVariance", std::make_pair(true, Parameters::kOptimizerDisparityVariance())));
+		removedParameters_.insert(std::make_pair("g2o/RobustKernelDelta", std::make_pair(true, Parameters::kOptimizerRobustKernelDelta())));
+		removedParameters_.insert(std::make_pair("g2o/Baseline",          std::make_pair(true, Parameters::kOptimizerBaseline())));
 
 		// 0.23.1
 		removedParameters_.insert(std::make_pair("OdomVINS/ConfigPath",    std::make_pair(true, Parameters::kOdomVINSFusionConfigPath())));
@@ -658,6 +667,12 @@ ParametersMap Parameters::parseArguments(int argc, char * argv[], bool onlyParam
 #else
 				std::cout << str << std::setw(spacing - str.size()) << "false" << std::endl;
 #endif
+				str = "rtflann (FLANN fork):";
+				std::cout << str << std::setw(spacing - str.size()) << RTABMAP_RTFLANN_VERSION << std::endl;
+				str = "LZ4:";
+				std::cout << str << std::setw(spacing - str.size()) << RTABMAP_LZ4_VERSION << std::endl;
+				str = "SQLite3:";
+				std::cout << str << std::setw(spacing - str.size()) << RTABMAP_SQLITE3_VERSION << std::endl;
 				str = "With ORB OcTree:";
 #ifdef RTABMAP_ORB_OCTREE
 				std::cout << str << std::setw(spacing - str.size()) << "true" << std::endl;
@@ -682,6 +697,12 @@ ParametersMap Parameters::parseArguments(int argc, char * argv[], bool onlyParam
 #else
 				std::cout << str << std::setw(spacing - str.size()) << "false" << std::endl;
 #endif
+				str = "With ONNX Runtime:";
+#ifdef RTABMAP_ONNXRUNTIME
+				std::cout << str << std::setw(spacing - str.size()) << "true" << std::endl;
+#else
+				std::cout << str << std::setw(spacing - str.size()) << "false" << std::endl;
+#endif
 				str = "With FastCV:";
 #ifdef RTABMAP_FASTCV
 				std::cout << str << std::setw(spacing - str.size()) << "true" << std::endl;
@@ -700,6 +721,14 @@ ParametersMap Parameters::parseArguments(int argc, char * argv[], bool onlyParam
 #else
 				std::cout << str << std::setw(spacing - str.size()) << "false" << std::endl;
 #endif
+				str = "With nanoflann:";
+#ifdef RTABMAP_NANOFLANN
+				std::cout << str << std::setw(spacing - str.size()) << "true" << std::endl;
+#else
+				std::cout << str << std::setw(spacing - str.size()) << "false" << std::endl;
+#endif
+				str = "With Complementary:";
+				std::cout << str << std::setw(spacing - str.size()) << "true" << std::endl;
 				str = "With Madgwick:";
 #ifdef RTABMAP_MADGWICK
 				std::cout << str << std::setw(spacing - str.size()) << "true" << std::endl;
@@ -1150,7 +1179,7 @@ ParametersMap Parameters::parseArguments(int argc, char * argv[], bool onlyParam
 						ignore = true;
 					}
 #endif
-#if not defined(RTABMAP_LOAM) and not defined(RTABMAP_FLOAM)
+#if !defined(RTABMAP_LOAM) && !defined(RTABMAP_FLOAM)
 					if(group.compare("OdomLOAM") == 0)
 					{
 						ignore = true;
@@ -1247,7 +1276,12 @@ void readINIImpl(const CSimpleIniA & ini, const std::string & configFilePath, Pa
 				{
 					if(RTABMAP_VERSION_COMPARE(<, std::atoi(version[0].c_str()), std::atoi(version[1].c_str()), std::atoi(version[2].c_str())))
 					{
-						if(configFilePath.find(".rtabmap") != std::string::npos)
+						// Detect the user's private config - matches both the legacy
+						// ~/.rtabmap/rtabmap.ini and the Windows %LOCALAPPDATA%/rtabmap/rtabmap.ini
+						// (".rtabmap/rtabmap.ini" also contains "rtabmap/rtabmap.ini"): downgrade-on-save is fine there.
+						// Accept both forward and backward slashes (native Windows paths).
+						if(configFilePath.find("rtabmap/rtabmap.ini") != std::string::npos ||
+						   configFilePath.find("rtabmap\\rtabmap.ini") != std::string::npos)
 						{
 							UWARN("Version in the config file \"%s\" is more recent (\"%s\") than "
 								   "current RTAB-Map version used (\"%s\"). The config file will be downgraded "

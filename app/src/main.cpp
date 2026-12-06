@@ -26,7 +26,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include <QApplication>
+#include <rtabmap/gui/QtPlatform.h>
 #include <QtCore/QDir>
+#include <QtCore/QLoggingCategory>
 #include "rtabmap/utilite/UEventsManager.h"
 #include "rtabmap/core/RtabmapThread.h"
 #include "rtabmap/core/Rtabmap.h"
@@ -52,6 +54,10 @@ int main(int argc, char* argv[])
 	ULogger::setLevel(ULogger::kWarning);
 
 #ifdef WIN32
+	// STA (single-threaded apartment) is required for the native file dialogs / File Explorer
+	// (see commit d75cc04, "Fixed File Explorer hanging (Qt 5.12)"). Do NOT switch to MTA
+	// (CoInitializeEx COINIT_MULTITHREADED): it deadlocks the
+	// native file dialogs.
 	CoInitialize(nullptr);
 #endif
 
@@ -60,7 +66,19 @@ int main(int argc, char* argv[])
     QSurfaceFormat::setDefaultFormat(QVTKRenderWidget::defaultFormat());
 #endif
 
+	// Recommended by VTK when using QVTKOpenGLNativeWidget (a QOpenGLWidget): let all VTK
+	// render widgets share a single OpenGL context, which is needed for correct rendering
+	// when render widgets live in / move across multiple top-level windows. Must be set
+	// before QApplication is constructed.
+	QApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+
+	// Qt's Wayland plugin warns "Try to disable surface ... with focusing surface ..."
+	// each time a popup menu takes the focus, harmless. QT_LOGGING_RULES can still
+	// enable it again.
+	QLoggingCategory::setFilterRules("qt.qpa.wayland.textinput=false");
+
 	/* Create tasks */
+	rtabmap::useXWaylandOnGnome(); // must be before QApplication
 	QApplication * app = new QApplication(argc, argv);
 	app->setStyleSheet("QMessageBox { messagebox-text-interaction-flags: 5; }"); // selectable message box
 
@@ -71,7 +89,7 @@ int main(int argc, char* argv[])
     std::string database;
     for(int i=1; i<argc; ++i)
     {
-        std::string value = uReplaceChar(argv[i], '~', UDirectory::homeDir());
+        std::string value = UDirectory::expandHomeDir(argv[i]);
         if(UFile::exists(value) &&
            UFile::getExtension(value).compare("db") == 0)
         {
