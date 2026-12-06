@@ -66,6 +66,21 @@ install_build() {
   fi
 }
 
+# retry <cmd>...: network commands (anonymous git clones from GitHub can be
+# refused under load: "could not read Username"); git clone removes its
+# partial directory on failure, so the command can simply be run again.
+export GIT_TERMINAL_PROMPT=0
+retry() {
+  local i
+  for i in 1 2 3 4; do
+    "$@" && return 0
+    [[ $i -lt 4 ]] || break
+    echo "::warning::'$*' failed (attempt $i/4), retrying in $((i * 30)) s" >&2
+    sleep $((i * 30))
+  done
+  return 1
+}
+
 fresh_src() {
   rm -rf "$SRC_ROOT/$1"
   mkdir -p "$SRC_ROOT/$1"
@@ -75,7 +90,7 @@ fresh_src() {
 # ----------------------------- GTSAM -----------------------------
 build_gtsam() {
   local src; src=$(fresh_src gtsam)
-  git clone --depth 1 --branch 4.2.1 https://github.com/borglab/gtsam.git "$src/gtsam"
+  retry git clone --depth 1 --branch 4.2.1 https://github.com/borglab/gtsam.git "$src/gtsam"
   cd "$src/gtsam"
   git apply "$PATCHES/gtsam-4.2.1-eigen5.patch"
   cmake -B build \
@@ -96,13 +111,13 @@ build_gtsam() {
 # unit keeps the build order internal (lpm finds libnabo in the unit's prefix).
 build_pointmatcher() {
   local src; src=$(fresh_src pointmatcher)
-  git clone --depth 1 --branch 1.1.2 https://github.com/ethz-asl/libnabo.git "$src/libnabo"
+  retry git clone --depth 1 --branch 1.1.2 https://github.com/ethz-asl/libnabo.git "$src/libnabo"
   cd "$src/libnabo"
   git apply "$PATCHES/libnabo-1.1.2.patch"
   cmake -B build -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
   cmake --build build -j"$JOBS"
   install_build cmake
-  git clone --depth 1 --branch 1.4.4 https://github.com/ethz-asl/libpointmatcher.git "$src/libpointmatcher"
+  retry git clone --depth 1 --branch 1.4.4 https://github.com/ethz-asl/libpointmatcher.git "$src/libpointmatcher"
   cd "$src/libpointmatcher"
   git apply "$PATCHES/libpointmatcher-1.4.4-boost.patch"
   cmake -B build -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DCMAKE_PREFIX_PATH="$PREFIX_PATH" \
@@ -114,7 +129,7 @@ build_pointmatcher() {
 # ----------------------------- OrbbecSDK ------------------------
 build_orbbec() {
   local src; src=$(fresh_src orbbec)
-  git clone --depth 1 --branch v2.8.7 https://github.com/orbbec/OrbbecSDK_v2.git "$src/OrbbecSDK_v2"
+  retry git clone --depth 1 --branch v2.8.7 https://github.com/orbbec/OrbbecSDK_v2.git "$src/OrbbecSDK_v2"
   cd "$src/OrbbecSDK_v2"
   git apply "$PATCHES/orbbecsdk-2.8.7-cmake-config-install.patch"
   # OrbbecSDK defaults its install prefix to /opt/OrbbecSDK; force /usr/local
@@ -129,9 +144,9 @@ build_orbbec() {
 build_depthai() {
   local src; src=$(fresh_src depthai)
   # depthai 2.32.0 (Hunter-based; v2 does NOT use vcpkg/CMake presets)
-  git clone --depth 1 --branch v2.32.0 https://github.com/luxonis/depthai-core.git "$src/depthai-core"
+  retry git clone --depth 1 --branch v2.32.0 https://github.com/luxonis/depthai-core.git "$src/depthai-core"
   cd "$src/depthai-core"
-  git submodule update --init --recursive
+  retry git submodule update --init --recursive
   # Route zlib to Homebrew: Hunter's pinned zlib fork has a classic
   # TARGET_OS_MAC fdopen block that won't compile against the modern macOS SDK.
   git apply "$PATCHES/depthai-2.32.0-hunter-macos.patch"
@@ -162,7 +177,7 @@ build_depthai() {
 build_opengv() {
   local src; src=$(fresh_src opengv)
   # opengv pins a commit (not a tag), so clone then checkout.
-  git clone https://github.com/laurentkneip/opengv.git "$src/opengv"
+  retry git clone https://github.com/laurentkneip/opengv.git "$src/opengv"
   cd "$src/opengv"
   git checkout 91f4b19c73450833a40e463ad3648aae80b3a7f3
   # Disable the -march=native/armv7-a/armv8-a flags so it builds portably on
@@ -186,7 +201,7 @@ build_opengv() {
 build_g2o() {
   local src; src=$(fresh_src g2o)
   # g2o pins a commit (not a tag), so clone then checkout.
-  git clone https://github.com/RainerKuemmerle/g2o.git "$src/g2o"
+  retry git clone https://github.com/RainerKuemmerle/g2o.git "$src/g2o"
   cd "$src/g2o"
   git checkout 67cbe15c998737ac6705d3cd18201a72be0d073d
   # Homebrew's libomp is keg-only and g2o does not propagate OpenMP's
