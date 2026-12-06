@@ -4337,7 +4337,7 @@ bool Rtabmap::process(
 			if(gtsamOpt != 0 && gtsamOpt->isIncremental())
 			{
 				statistics_.addStatistic(Statistics::kLoopOptimization_factors(), (float)gtsamOpt->getTrackedFactorsCount());
-				statistics_.addStatistic("Loop/Optimization_internal_factors", (float)gtsamOpt->getISAM2LiveFactorsCount());
+				statistics_.addStatistic(Statistics::kLoopOptimization_internal_factors(), (float)gtsamOpt->getISAM2LiveFactorsCount());
 			}
 
 			statistics_.addStatistic(Statistics::kProximityTime_detections(), proximityDetectionsInTimeFound);
