@@ -33,7 +33,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.2</span>
+   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.3</span>
    </div>
    <div id="projectbrief">Real-Time Appearance-Based Mapping</div>
   </td>
@@ -536,7 +536,7 @@ $(document).ready(function(){initNavTree('Parameters_8h_source.html',''); initRe
 <div class="line"><a id="l00509" name="l00509"></a><span class="lineno">  509</span> </div>
 <div class="line"><a id="l00510" name="l00510"></a><span class="lineno"><a class="line" href="classrtabmap_1_1Parameters.html#ad1a81c4592bd2d628badbb53ad767e10">  510</a></span>    RTABMAP_PARAM(GTSAM, <a class="code hl_class" href="classrtabmap_1_1Optimizer.html">Optimizer</a>,       <span class="keywordtype">int</span>, 1,          <span class="stringliteral">&quot;0=Levenberg 1=GaussNewton 2=Dogleg&quot;</span>);</div>
 <div class="line"><a id="l00511" name="l00511"></a><span class="lineno"><a class="line" href="classrtabmap_1_1Parameters.html#a66c11bfaae450751def3a11a6fdd63e6">  511</a></span>    RTABMAP_PARAM(GTSAM, Incremental,     <span class="keywordtype">bool</span>, <span class="keyword">false</span>,     <a class="code hl_function" href="UConversion_8h.html#a59ad5e2b3368d3dd19d73a24159388ce">uFormat</a>(<span class="stringliteral">&quot;Do graph optimization incrementally (iSAM2) to increase optimization speed on loop closures. Note that only GaussNewton and Dogleg optimization algorithms are supported (%s) in this mode.&quot;</span>, kGTSAMOptimizer().c_str()));</div>
-<div class="line"><a id="l00512" name="l00512"></a><span class="lineno"><a class="line" href="classrtabmap_1_1Parameters.html#a02b3bc870c99fc2c9581e2b7e8e2f790">  512</a></span>    RTABMAP_PARAM(GTSAM, IncRelinearizeThreshold,  <span class="keywordtype">double</span>, 0.01, <span class="stringliteral">&quot;Only relinearize variables whose linear delta magnitude is greater than this threshold. See GTSAM::ISAM2 doc for more info.&quot;</span>);</div>
+<div class="line"><a id="l00512" name="l00512"></a><span class="lineno"><a class="line" href="classrtabmap_1_1Parameters.html#a02b3bc870c99fc2c9581e2b7e8e2f790">  512</a></span>    RTABMAP_PARAM(GTSAM, IncRelinearizeThreshold,  <span class="keywordtype">double</span>, 0.001, <a class="code hl_function" href="UConversion_8h.html#a59ad5e2b3368d3dd19d73a24159388ce">uFormat</a>(<span class="stringliteral">&quot;Only relinearize variables whose linear delta magnitude is greater than this threshold. See GTSAM::ISAM2 doc for more info. A higher threshold is faster, but leaves larger residual errors after each update, which can make %s reject valid loop closures.&quot;</span>, kRGBDOptimizeMaxError().c_str()));</div>
 <div class="line"><a id="l00513" name="l00513"></a><span class="lineno"><a class="line" href="classrtabmap_1_1Parameters.html#a9655fd620e39777f3f829003b6f3e115">  513</a></span>    RTABMAP_PARAM(GTSAM, IncRelinearizeSkip,       <span class="keywordtype">int</span>, 1, <span class="stringliteral">&quot;Only relinearize any variables every X calls to ISAM2::update(). See GTSAM::ISAM2 doc for more info.&quot;</span>);</div>
 <div class="line"><a id="l00514" name="l00514"></a><span class="lineno">  514</span> </div>
 <div class="line"><a id="l00515" name="l00515"></a><span class="lineno">  515</span>    <span class="comment">// Odometry</span></div>

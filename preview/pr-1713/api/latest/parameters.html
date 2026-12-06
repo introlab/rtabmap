@@ -33,7 +33,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.2</span>
+   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.3</span>
    </div>
    <div id="projectbrief">Real-Time Appearance-Based Mapping</div>
   </td>
@@ -791,7 +791,7 @@ GTSAM</h1>
 <tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><a class="anchor" id="param_GTSAMIncremental"></a><a class="el" href="classrtabmap_1_1Parameters.html#a85233821baf884eb986169e4f0d8823a">GTSAM/Incremental</a>   </td><td class="markdownTableBodyNone">bool   </td><td class="markdownTableBodyNone"><code>false</code>   </td><td class="markdownTableBodyNone">Do graph optimization incrementally (iSAM2) to increase optimization speed on loop closures. Note that only GaussNewton and Dogleg optimization algorithms are supported (<a class="el" href="parameters.html#param_GTSAMOptimizer">GTSAM/Optimizer</a>) in this mode.    </td></tr>
 <tr class="markdownTableRowOdd">
-<td class="markdownTableBodyNone"><a class="anchor" id="param_GTSAMIncRelinearizeThreshold"></a><a class="el" href="classrtabmap_1_1Parameters.html#a7303c20956fa4405ac8b2e7facb5ebed">GTSAM/IncRelinearizeThreshold</a>   </td><td class="markdownTableBodyNone">double   </td><td class="markdownTableBodyNone"><code>0.01</code>   </td><td class="markdownTableBodyNone">Only relinearize variables whose linear delta magnitude is greater than this threshold. See GTSAM::ISAM2 doc for more info.    </td></tr>
+<td class="markdownTableBodyNone"><a class="anchor" id="param_GTSAMIncRelinearizeThreshold"></a><a class="el" href="classrtabmap_1_1Parameters.html#a7303c20956fa4405ac8b2e7facb5ebed">GTSAM/IncRelinearizeThreshold</a>   </td><td class="markdownTableBodyNone">double   </td><td class="markdownTableBodyNone"><code>0.001</code>   </td><td class="markdownTableBodyNone">Only relinearize variables whose linear delta magnitude is greater than this threshold. See GTSAM::ISAM2 doc for more info. A higher threshold is faster, but leaves larger residual errors after each update, which can make <a class="el" href="parameters.html#param_RGBDOptimizeMaxError">RGBD/OptimizeMaxError</a> reject valid loop closures.    </td></tr>
 <tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><a class="anchor" id="param_GTSAMIncRelinearizeSkip"></a><a class="el" href="classrtabmap_1_1Parameters.html#a134ec2e200cdcd6939f5a76c597cddcc">GTSAM/IncRelinearizeSkip</a>   </td><td class="markdownTableBodyNone">int   </td><td class="markdownTableBodyNone"><code>1</code>   </td><td class="markdownTableBodyNone">Only relinearize any variables every X calls to ISAM2::update(). See GTSAM::ISAM2 doc for more info.   </td></tr>
 </table>
