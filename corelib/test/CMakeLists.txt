@@ -43,6 +43,7 @@ set(corelib_test_sources
 	test_laserscan.cpp                  #LaserScan.h
 	test_link.cpp                       #Link.h
 	test_optimizer.cpp                  #Optimizer.h
+	test_optimizer_gtsam_isam2.cpp      #optimizer/OptimizerGTSAM.h (iSAM2 incremental)
 	test_gps.cpp                        #GPS.h
 	test_parameters.cpp                 #Parameters.h
 	test_recovery.cpp                   #Recovery.h
