@@ -33,7 +33,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.2</span>
+   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.3</span>
    </div>
    <div id="projectbrief">Real-Time Appearance-Based Mapping</div>
   </td>
@@ -99,7 +99,6 @@ $(document).ready(function(){initNavTree('classrtabmap_1_1OptimizerGTSAM.html','
 
 <div class="header">
   <div class="summary">
-<a href="#nested-classes">Classes</a> &#124;
 <a href="#pub-methods">Public Member Functions</a> &#124;
 <a href="#pub-static-methods">Static Public Member Functions</a> &#124;
 <a href="classrtabmap_1_1OptimizerGTSAM-members.html">List of all members</a>  </div>
@@ -141,6 +140,13 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a4905d84cfc59516eef21ea89064c31ba" id="r_a4905d84cfc59516eef21ea89064c31ba"><td class="memItemLeft" align="right" valign="top">virtual std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1OptimizerGTSAM.html#a4905d84cfc59516eef21ea89064c31ba">optimize</a> (int rootId, const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses, const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;edgeConstraints, cv::Mat &amp;outputCovariance, std::list&lt; std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &gt; *intermediateGraphes=0, double *finalError=0, int *iterationsDone=0)</td></tr>
 <tr class="memdesc:a4905d84cfc59516eef21ea89064c31ba"><td class="mdescLeft">&#160;</td><td class="mdescRight">Pose-graph optimization with marginal covariance of <code>rootId</code>.  <br /></td></tr>
 <tr class="separator:a4905d84cfc59516eef21ea89064c31ba"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a627dc04b25b1432deec95783f42fb6b5" id="r_a627dc04b25b1432deec95783f42fb6b5"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1OptimizerGTSAM.html#a627dc04b25b1432deec95783f42fb6b5">isIncremental</a> () const</td></tr>
+<tr class="separator:a627dc04b25b1432deec95783f42fb6b5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa71907fc4c5a69d74d9dbf3150b0bc0a" id="r_aa71907fc4c5a69d74d9dbf3150b0bc0a"><td class="memItemLeft" align="right" valign="top">std::size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1OptimizerGTSAM.html#aa71907fc4c5a69d74d9dbf3150b0bc0a">getTrackedFactorsCount</a> () const</td></tr>
+<tr class="separator:aa71907fc4c5a69d74d9dbf3150b0bc0a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2fcd628d9aaf1bef018f7a7d9f74d04a" id="r_a2fcd628d9aaf1bef018f7a7d9f74d04a"><td class="memItemLeft" align="right" valign="top"><a id="a2fcd628d9aaf1bef018f7a7d9f74d04a" name="a2fcd628d9aaf1bef018f7a7d9f74d04a"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>getISAM2LiveFactorsCount</b> () const</td></tr>
+<tr class="separator:a2fcd628d9aaf1bef018f7a7d9f74d04a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a8009ace7ad9f50214bc359421546a54b" id="r_a8009ace7ad9f50214bc359421546a54b"><td class="memItemLeft" align="right" valign="top">virtual std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1OptimizerGTSAM.html#a8009ace7ad9f50214bc359421546a54b">optimizeBA</a> (int rootId, const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses, const std::multimap&lt; int, <a class="el" href="classrtabmap_1_1Link.html">Link</a> &gt; &amp;links, const std::map&lt; int, std::vector&lt; <a class="el" href="classrtabmap_1_1CameraModel.html">CameraModel</a> &gt; &gt; &amp;models, std::map&lt; int, cv::Point3f &gt; &amp;points3DMap, const std::map&lt; int, std::map&lt; int, <a class="el" href="classrtabmap_1_1FeatureBA.html">FeatureBA</a> &gt; &gt; &amp;wordReferences, BAOutliers *outliers=0)</td></tr>
 <tr class="memdesc:a8009ace7ad9f50214bc359421546a54b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Bundle adjustment: jointly refine poses and 3D points (back-end-level entry point).  <br /></td></tr>
 <tr class="separator:a8009ace7ad9f50214bc359421546a54b"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -253,7 +259,7 @@ Additional Inherited Members</h2></td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock">
-<p class="definition">Definition at line <a class="el" href="OptimizerGTSAM_8h_source.html#l00039">39</a> of file <a class="el" href="OptimizerGTSAM_8h_source.html">OptimizerGTSAM.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="OptimizerGTSAM_8h_source.html#l00040">40</a> of file <a class="el" href="OptimizerGTSAM_8h_source.html">OptimizerGTSAM.h</a>.</p>
 </div><h2 class="groupheader">Member Function Documentation</h2>
 <a id="a422fe2960e4b71832e2108d5ab2aee46" name="a422fe2960e4b71832e2108d5ab2aee46"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a422fe2960e4b71832e2108d5ab2aee46">&#9670;&#160;</a></span>type()</h2>
@@ -282,7 +288,7 @@ Additional Inherited Members</h2></td></tr>
 
 <p>Implements <a class="el" href="classrtabmap_1_1Optimizer.html#aa2be82e1f986b1beae103148be7cd520">rtabmap::Optimizer</a>.</p>
 
-<p class="definition">Definition at line <a class="el" href="OptimizerGTSAM_8h_source.html#l00048">48</a> of file <a class="el" href="OptimizerGTSAM_8h_source.html">OptimizerGTSAM.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="OptimizerGTSAM_8h_source.html#l00049">49</a> of file <a class="el" href="OptimizerGTSAM_8h_source.html">OptimizerGTSAM.h</a>.</p>
 
 </div>
 </div>
@@ -398,6 +404,60 @@ Additional Inherited Members</h2></td></tr>
 <dl class="section return"><dt>Returns</dt><dd>Refined poses, or empty on failure. </dd></dl>
 
 <p>Reimplemented from <a class="el" href="classrtabmap_1_1Optimizer.html#af59c8340394268f9a1eb76fd5709f2c3">rtabmap::Optimizer</a>.</p>
+
+</div>
+</div>
+<a id="a627dc04b25b1432deec95783f42fb6b5" name="a627dc04b25b1432deec95783f42fb6b5"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a627dc04b25b1432deec95783f42fb6b5">&#9670;&#160;</a></span>isIncremental()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool rtabmap::OptimizerGTSAM::isIncremental </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p class="definition">Definition at line <a class="el" href="OptimizerGTSAM_8h_source.html#l00063">63</a> of file <a class="el" href="OptimizerGTSAM_8h_source.html">OptimizerGTSAM.h</a>.</p>
+
+</div>
+</div>
+<a id="aa71907fc4c5a69d74d9dbf3150b0bc0a" name="aa71907fc4c5a69d74d9dbf3150b0bc0a"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aa71907fc4c5a69d74d9dbf3150b0bc0a">&#9670;&#160;</a></span>getTrackedFactorsCount()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::size_t rtabmap::OptimizerGTSAM::getTrackedFactorsCount </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p class="definition">Definition at line <a class="el" href="OptimizerGTSAM_8h_source.html#l00066">66</a> of file <a class="el" href="OptimizerGTSAM_8h_source.html">OptimizerGTSAM.h</a>.</p>
 
 </div>
 </div>
