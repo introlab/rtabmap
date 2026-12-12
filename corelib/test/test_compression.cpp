@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 #include <rtabmap/core/Compression.h>
+#include <rtabmap/core/rvl_codec.h>
 #include <rtabmap/utilite/UException.h>
 #include <opencv2/core.hpp>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 
@@ -402,6 +404,66 @@ TEST(CompressionTest, MalformedDepthFormatsDecodeToEmpty)
 	EXPECT_EQ(compressedDepthFormat(rvl), ".rvl");
 
 	EXPECT_TRUE(uncompressImage(nullptr, 0).empty());
+}
+
+// Header announces 4x4=16 pixels but the payload encodes zeros=20: 4 more
+// pixels than the output can hold. The decoder must refuse the blob instead
+// of writing past the end of the output buffer.
+TEST(CompressionTest, RvlDepthBlobWithOverlongRunDecodesToEmpty)
+{
+	std::vector<unsigned char> bytes(kCompressedDepthRvlHeaderSize, 0);
+	memcpy(&bytes[0], kCompressedDepthRvlSignature, 8);
+	const uint32_t cols = 4, rows = 4;
+	memcpy(&bytes[8], &cols, 4);
+	memcpy(&bytes[12], &rows, 4);
+	const unsigned char payload[] = {0x00, 0x00, 0x00, 0xC2};
+	bytes.insert(bytes.end(), payload, payload + sizeof(payload));
+
+	EXPECT_EQ(compressedDepthFormat(bytes), ".rvl");
+	EXPECT_TRUE(uncompressImage(bytes).empty());
+}
+
+// Valid stream, exact round trip, and rejection of a truncated input or
+// an output smaller than what the stream encodes.
+TEST(CompressionTest, RvlCodecBounds)
+{
+	const int numPixels = 6;
+	const cv::Mat depth = cv::Mat_<uint16_t>({2, 3}, {1000, 1001, 1002, 1010, 1011, 1012});
+
+	// Worst case is 1.5 * numPixels + 4 bytes, rounded up to whole words.
+	std::vector<unsigned char> encoded(16);
+	RvlCodec codec;
+	const int compressedSize = codec.CompressRVL(depth.ptr<uint16_t>(), encoded.data(), numPixels);
+	ASSERT_GT(compressedSize, 0);
+
+	std::vector<uint16_t> decoded(numPixels);
+	ASSERT_EQ(compressedSize, 8); // 12 nibbles: two words, the second one needed for the last values
+	EXPECT_TRUE(codec.DecompressRVL(encoded.data(), (size_t)compressedSize, decoded.data(), numPixels));
+	EXPECT_EQ(memcmp(decoded.data(), depth.data, numPixels * sizeof(uint16_t)), 0);
+
+	// Deprecated API without input size: same result for a valid stream
+	std::vector<uint16_t> decodedOld(numPixels);
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable: 4996)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+	codec.DecompressRVL(encoded.data(), decodedOld.data(), numPixels);
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
+#endif
+	EXPECT_EQ(decodedOld, decoded);
+
+	// Truncated by one word: the end-of-input check must stop the decoder
+	EXPECT_FALSE(codec.DecompressRVL(encoded.data(), (size_t)compressedSize - 4, decoded.data(), numPixels));
+	// Not a whole number of words
+	EXPECT_FALSE(codec.DecompressRVL(encoded.data(), 2, decoded.data(), numPixels));
+	// Output smaller than what the stream encodes
+	EXPECT_FALSE(codec.DecompressRVL(encoded.data(), (size_t)compressedSize, decoded.data(), 4));
 }
 
 TEST(CompressionTest, CompressionThreadRejectsInvalidFormat)

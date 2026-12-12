@@ -350,11 +350,23 @@ cv::Mat uncompressImage(const unsigned char * bytes, size_t size)
 				return image;
 			}
 			uint32_t cols, rows;
-        	memcpy(&cols, &bytes[8], 4);
-        	memcpy(&rows, &bytes[12], 4);
-			image = cv::Mat(rows, cols, CV_16UC1);
+			memcpy(&cols, &bytes[8], 4);
+			memcpy(&rows, &bytes[12], 4);
+			if(cols == 0 || rows == 0 ||
+			   (uint64_t)cols * (uint64_t)rows > (uint64_t)std::numeric_limits<int>::max())
+			{
+				// cols*rows comes from the blob (which can be crafted): guard the
+				// multiplication before passing it as int.
+				UERROR("RVL depth image has invalid dimensions (%ux%u).", cols, rows);
+				return image;
+			}
+			image = cv::Mat((int)rows, (int)cols, CV_16UC1);
 			RvlCodec rvl;
-        	rvl.DecompressRVL(&bytes[kCompressedDepthRvlHeaderSize], image.ptr<uint16_t>(), cols * rows);
+			if(!rvl.DecompressRVL(&bytes[kCompressedDepthRvlHeaderSize], size - kCompressedDepthRvlHeaderSize, image.ptr<uint16_t>(), (int)(cols * rows)))
+			{
+				UERROR("RVL depth image is invalid or truncated (%d bytes, %ux%u).", (int)size, cols, rows);
+				image.release();
+			}
 		}
 		else
 		{

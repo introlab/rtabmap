@@ -27,7 +27,7 @@ void RvlCodec::EncodeVLE(int value)
     } while (value);
 }
 
-int RvlCodec::DecodeVLE()
+int RvlCodec::DecodeVLE(const int * end)
 {
     unsigned int nibble;
     int value = 0, bits = 29;
@@ -35,10 +35,14 @@ int RvlCodec::DecodeVLE()
     {
         if (!nibblesWritten_)
         {
+            if (end && pBuffer_ >= end)
+                return -1;  // truncated input
             word_ = *pBuffer_++;  // load word
             nibblesWritten_ = 8;
         }
         nibble = word_ & 0xf0000000;
+        if(bits < 0)
+            return -1;  // value larger than what EncodeVLE can produce
         value |= (nibble << 1) >> bits;
         word_ <<= 4;
         nibblesWritten_--;
@@ -76,27 +80,46 @@ int RvlCodec::CompressRVL(const uint16_t * input, unsigned char * output, int nu
 
 void RvlCodec::DecompressRVL(const unsigned char * input, uint16_t * output, int numPixels)
 {
+    DecompressRVLImpl(input, output, numPixels, 0);
+}
+
+bool RvlCodec::DecompressRVL(const unsigned char * input, size_t inputSize, uint16_t * output, int numPixels)
+{
+    if(inputSize < sizeof(int) || inputSize % sizeof(int) != 0)
+        return false;
+    return DecompressRVLImpl(input, output, numPixels, reinterpret_cast<const int *>(input) + inputSize / sizeof(int));
+}
+
+bool RvlCodec::DecompressRVLImpl(const unsigned char * input, uint16_t * output, int numPixels, const int * end)
+{
     buffer_ = pBuffer_ = const_cast<int *>(reinterpret_cast<const int *>(input));
     nibblesWritten_ = 0;
     uint16_t current, previous = 0;
     int numPixelsToDecode = numPixels;
-    while (numPixelsToDecode)
+    while (numPixelsToDecode > 0)
     {
-        int zeros = DecodeVLE();  // number of zeros
+        int zeros = DecodeVLE(end);  // number of zeros
+        if(zeros < 0 || zeros > numPixelsToDecode)
+            return false;  // truncated input or more values than the output can hold
         numPixelsToDecode -= zeros;
-        for (; zeros; zeros--) 
+        for (; zeros; zeros--)
             *output++ = 0;
-        int nonzeros = DecodeVLE();  // number of nonzeros
+        int nonzeros = DecodeVLE(end);  // number of nonzeros
+        if(nonzeros < 0 || nonzeros > numPixelsToDecode)
+            return false;
         numPixelsToDecode -= nonzeros;
         for (; nonzeros; nonzeros--)
         {
-            int positive = DecodeVLE();  // nonzero value
+            int positive = DecodeVLE(end);  // nonzero value
+            if(positive < 0)
+                return false;
             int delta = (positive >> 1) ^ -(positive & 1);
             current = previous + delta;
             *output++ = current;
             previous = current;
         }
     }
+    return numPixelsToDecode == 0;
 }
 
 }  // namespace rtabmap
