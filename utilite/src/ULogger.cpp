@@ -61,8 +61,8 @@ bool ULogger::printWhereFullPath_ = false;
 bool ULogger::printThreadID_ = false;
 bool ULogger::limitWhereLength_ = false;
 bool ULogger::buffered_ = false;
-ULogger::Level ULogger::level_ = kInfo; // By default, we show all info msgs + upper level (Warning, Error)
-ULogger::Level ULogger::eventLevel_ = kFatal;
+std::atomic<ULogger::Level> ULogger::level_(kInfo); // By default, we show all info msgs + upper level (Warning, Error)
+std::atomic<ULogger::Level> ULogger::eventLevel_(kFatal);
 const char * ULogger::levelName_[5] = {"DEBUG", " INFO", " WARN", "ERROR", "FATAL"};
 ULogger* ULogger::instance_ = 0;
 UDestroyer<ULogger> ULogger::destroyer_;
@@ -320,7 +320,7 @@ void ULogger::write(ULogger::Level level,
 		...)
 {
 	loggerMutex_.lock();
-	if(type_ == kTypeNoLog && level < kFatal && level < eventLevel_)
+	if(type_ == kTypeNoLog && level < kFatal && level < eventLevel_.load())
 	{
 		loggerMutex_.unlock();
 		return;
@@ -339,7 +339,7 @@ void ULogger::write(ULogger::Level level,
 		return;
 	}
 
-    if(level >= level_ || level >= eventLevel_)
+    if(level >= level_.load() || level >= eventLevel_.load())
     {
 #ifdef _WIN32
     	int color = 0;
@@ -504,7 +504,7 @@ void ULogger::write(ULogger::Level level,
 			va_end (args);
 		}
 
-		if(level >= eventLevel_)
+		if(level >= eventLevel_.load())
 		{
 			std::string fullMsg = uFormat("%s%s%s%s", levelStr.c_str(), pidStr.c_str(), time.c_str(), whereStr.c_str());
 			va_start(args, msg);

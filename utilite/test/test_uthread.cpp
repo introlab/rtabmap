@@ -25,8 +25,9 @@ protected:
     }
     
 private:
-    int counter_;
-    bool started_;
+    // Written by the thread, read by the test
+    std::atomic<int> counter_;
+    std::atomic<bool> started_;
 };
 
 // Thread that runs multiple iterations
@@ -50,7 +51,7 @@ protected:
     }
     
 private:
-    int counter_;
+    std::atomic<int> counter_; // written by the thread, read by the test
     int maxIterations_;
 };
 
@@ -360,3 +361,43 @@ TEST(UThreadTest, JoinBeforeStart)
     SUCCEED();
 }
 
+// The state accessors are called from other threads while the thread itself writes its state
+// (issue #1764). Reading them concurrently must stay consistent: once start() returned, the
+// thread is creating or running, and after join() it runs no more.
+TEST(UThreadTest, StateReadFromAnotherThreadStaysConsistent)
+{
+    SimpleThread thread;
+    thread.start();
+
+    // The thread may end between two accessor calls, so each iteration reads the state once.
+    bool sawRunning = false;
+    while(thread.isRunning())
+    {
+        sawRunning = true;
+        std::this_thread::yield();
+    }
+    thread.join();
+
+    EXPECT_TRUE(sawRunning);
+    EXPECT_FALSE(thread.isCreating());
+    EXPECT_FALSE(thread.isRunning());
+    EXPECT_TRUE(thread.isIdle());
+}
+
+// kill() from another thread writes the same state the worker reads in ThreadMain(): the
+// thread must stop instead of spinning on a stale state.
+TEST(UThreadTest, KillFromAnotherThreadStopsTheThread)
+{
+    CountingThread thread;
+    thread.setMaxIterations(100000);
+    thread.start();
+
+    while(thread.isCreating())
+    {
+        std::this_thread::yield();
+    }
+    thread.kill();
+    thread.join();
+
+    EXPECT_FALSE(thread.isRunning());
+}

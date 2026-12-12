@@ -177,23 +177,19 @@ void UEventsManager::mainLoopKill()
 
 void UEventsManager::dispatchEvents()
 {
-    if(events_.size() == 0)
-    {
-        return;
-    }
-
     std::list<std::pair<UEvent*, const UEventsSender*> >::iterator it;
     std::list<std::pair<UEvent*, const UEventsSender*> > eventsBuf;
 
-    // Copy events in a buffer :
-    // Other threads can post events 
-    // while events are handled.
-    eventsMutex_.lock();
+    // Check and take the events under the same lock: other threads can post events
+    // while events are handled, so events_ must not be read outside eventsMutex_.
     {
-        eventsBuf = events_;
-        events_.clear();
+        UScopeMutex lock(eventsMutex_);
+        if(events_.empty())
+        {
+            return;
+        }
+        eventsBuf.swap(events_);
     }
-    eventsMutex_.unlock();
 
 	// Past events to handlers
 	for(it=eventsBuf.begin(); it!=eventsBuf.end(); ++it)
@@ -340,6 +336,9 @@ std::list<UEventsHandler*> UEventsManager::getPipes(
 		const std::string & eventName)
 {
 	std::list<UEventsHandler*> pipes;
+	// Lock order: handlersMutex_ before pipesMutex_, as in dispatchEvent() where a handler
+	// may call removeHandler() (which takes pipesMutex_) from handleEvent().
+	handlersMutex_.lock();
 	pipesMutex_.lock();
 
 	for(std::list<Pipe>::iterator iter=pipes_.begin(); iter!= pipes_.end(); ++iter)
@@ -349,7 +348,6 @@ std::list<UEventsHandler*> UEventsManager::getPipes(
 			bool added = false;
 			if(iter->receiver_)
 			{
-				handlersMutex_.lock();
 				for(std::list<UEventsHandler*>::iterator jter=handlers_.begin(); jter!=handlers_.end(); ++jter)
 				{
 					if(*jter == iter->receiver_)
@@ -359,7 +357,6 @@ std::list<UEventsHandler*> UEventsManager::getPipes(
 						break;
 					}
 				}
-				handlersMutex_.unlock();
 			}
 			if(!added)
 			{
@@ -370,6 +367,7 @@ std::list<UEventsHandler*> UEventsManager::getPipes(
 	}
 
 	pipesMutex_.unlock();
+	handlersMutex_.unlock();
 	return pipes;
 }
 
@@ -378,6 +376,8 @@ void UEventsManager::_createPipe(
 		const UEventsHandler * receiver,
 		const std::string & eventName)
 {
+	// Lock order: handlersMutex_ before pipesMutex_ (see getPipes()).
+	handlersMutex_.lock();
 	pipesMutex_.lock();
 	bool exist = false;
 	for(std::list<Pipe>::iterator iter=pipes_.begin(); iter!= pipes_.end();++iter)
@@ -392,7 +392,6 @@ void UEventsManager::_createPipe(
 	if(!exist)
 	{
 		bool handlerFound = false;
-		handlersMutex_.lock();
 		for(std::list<UEventsHandler*>::iterator iter=handlers_.begin(); iter!=handlers_.end(); ++iter)
 		{
 			if(*iter == receiver)
@@ -401,7 +400,6 @@ void UEventsManager::_createPipe(
 				break;
 			}
 		}
-		handlersMutex_.unlock();
 		if(handlerFound)
 		{
 			pipes_.push_back(Pipe(sender, receiver, eventName));
@@ -418,6 +416,7 @@ void UEventsManager::_createPipe(
 				sender, receiver, eventName.c_str());
 	}
 	pipesMutex_.unlock();
+	handlersMutex_.unlock();
 }
 
 void UEventsManager::_removePipe(
