@@ -1,0 +1,7 @@
+# ThreadSanitizer suppressions for the TSan CI job (.github/workflows/tsan.yml).
+# Each entry is a known issue that is not a data race; keep this list short.
+
+# UMutex::~UMutex() calls pthread_mutex_unlock() on a mutex that is usually not
+# locked, which TSan reports as "unlock of an unlocked mutex". It is harmless
+# (the recursive mutex returns EPERM) and not what the job is looking for.
+mutex:UMutex::~UMutex
