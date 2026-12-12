@@ -359,8 +359,8 @@ public:
 	 * @see ULogEvent
 	 * @see setExitLevel()
 	 */
-	static void setEventLevel(ULogger::Level eventSentLevel) {eventLevel_ = eventSentLevel;}
-	static ULogger::Level eventLevel() {return eventLevel_;}
+	static void setEventLevel(ULogger::Level eventSentLevel) {eventLevel_.store(eventSentLevel);}
+	static ULogger::Level eventLevel() {return eventLevel_.load();}
 
 	/**
 	 * If not empty, only show log messages from threads included in this list.
@@ -569,7 +569,7 @@ private:
     /*
 	 * The severity at which the message is also sent in a ULogEvent.
 	 */
-	static Level eventLevel_;
+	static std::atomic<Level> eventLevel_;
 
     static const char * levelName_[5];
 

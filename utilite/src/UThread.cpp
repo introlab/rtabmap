@@ -77,13 +77,13 @@ void UThread::kill()
 			}
 			else
 			{
-				UERROR("thread (%d) is supposed to be running...", (int)threadId_);
+				UERROR("thread (%d) is supposed to be running...", (int)getThreadId());
 			}
     	}
     	else
     	{
 #if PRINT_DEBUG
-    		UDEBUG("thread (%d) is not running...", threadId_);
+    		UDEBUG("thread (%d) is not running...", (int)getThreadId());
 #endif
     	}
     }
@@ -100,14 +100,14 @@ void UThread::join(bool killFirst)
 
 #ifdef _WIN32
 #if PRINT_DEBUG
-	UDEBUG("Thread %d joining %d", UThreadC<void>::Self(), threadId_);
+	UDEBUG("Thread %d joining %d", UThreadC<void>::Self(), getThreadId());
 #endif
-	if(UThreadC<void>::Self() == threadId_)
+	if(UThreadC<void>::Self() == getThreadId())
 #else
 #if PRINT_DEBUG
-	UDEBUG("Thread %d joining %d", UThreadC<void>::Self(), handle_);
+	UDEBUG("Thread %d joining %d", UThreadC<void>::Self(), getThreadHandle());
 #endif
-	if(UThreadC<void>::Self() == handle_)
+	if(UThreadC<void>::Self() == getThreadHandle())
 #endif
 	{
 		UERROR("Thread cannot join itself");
@@ -143,6 +143,9 @@ void UThread::start()
     	}
 
         state_ = kSCreating;
+        // Held until handle_ and threadId_ are set: the new thread waits on it before reading
+        // them in applyPriority() and before resetting them when it ends.
+        UScopeMutex lock(idMutex_);
         int r = UThreadC<void>::Create(threadId_, &handle_, true); // Create detached
         if(r)
         {
@@ -169,6 +172,7 @@ void UThread::setPriority(Priority priority)
 //TODO : Support pThread
 void UThread::applyPriority()
 {
+    UScopeMutex lock(idMutex_);
     if(handle_)
     {
 #ifdef _WIN32
@@ -297,8 +301,10 @@ void UThread::ThreadMain()
 
 	mainLoopEnd();
 
+    idMutex_.lock();
     handle_ = 0;
     threadId_ = 0;
+    idMutex_.unlock();
     state_ = kSIdle;
 
     runningMutex_.unlock();

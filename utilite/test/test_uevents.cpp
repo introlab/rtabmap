@@ -4,6 +4,7 @@
 #include "rtabmap/utilite/UEventsManager.h"
 #include "rtabmap/utilite/UEventsSender.h"
 #include "rtabmap/utilite/UTimer.h"
+#include "rtabmap/utilite/UMutex.h"
 #include <thread>
 #include <chrono>
 #include <atomic>
@@ -32,23 +33,28 @@ class TestHandler : public UEventsHandler
 public:
     TestHandler() : eventCount_(0), lastEventCode_(0){}
     
-    int getEventCount() const { return eventCount_; }
-    int getLastEventCode() const { return lastEventCode_; }
-    const std::string & getLastEventClassName() const { return lastEventClassName_; }
-    void reset() { eventCount_ = 0; lastEventCode_ = 0; lastEventClassName_.clear(); }
+    int getEventCount() const { return eventCount_.load(); }
+    int getLastEventCode() const { return lastEventCode_.load(); }
+    std::string getLastEventClassName() const { UScopeMutex lock(classNameMutex_); return lastEventClassName_; }
+    void reset() { eventCount_ = 0; lastEventCode_ = 0; UScopeMutex lock(classNameMutex_); lastEventClassName_.clear(); }
     
 protected:
     virtual bool handleEvent(UEvent * event)
     {
-        eventCount_++;
         lastEventCode_ = event->getCode();
-        lastEventClassName_ = event->getClassName();
+        {
+            UScopeMutex lock(classNameMutex_);
+            lastEventClassName_ = event->getClassName();
+        }
+        eventCount_++;
         return false;
     }
 
 private:
-    int eventCount_;
-    int lastEventCode_;
+    // Written by the dispatcher thread, read by the test
+    std::atomic<int> eventCount_;
+    std::atomic<int> lastEventCode_;
+    UMutex classNameMutex_;
     std::string lastEventClassName_;
     bool ownershipTaken_;
 };
@@ -58,9 +64,9 @@ class OwnershipHandler : public UEventsHandler
 {
 public:
     OwnershipHandler() : event_(nullptr) {}
-    ~OwnershipHandler() {delete event_;}
-    const UEvent * getEvent() const {return event_;} 
-    void reset() { delete event_; event_ = nullptr;}
+    ~OwnershipHandler() {delete event_.load();}
+    const UEvent * getEvent() const {return event_.load();} 
+    void reset() { delete event_.exchange(nullptr);}
     
 protected:
     virtual bool handleEvent(UEvent * event)
@@ -70,7 +76,7 @@ protected:
     }
     
 private:
-    UEvent * event_;
+    std::atomic<UEvent *> event_; // written by the dispatcher thread, read by the test
 };
 
 // Handler that filters events
@@ -97,8 +103,9 @@ protected:
     }
     
 private:
-    int testEventCount_;
-    int anotherEventCount_;
+    // Written by the dispatcher thread, read by the test
+    std::atomic<int> testEventCount_;
+    std::atomic<int> anotherEventCount_;
 };
 
 // Test sender class that can post events
@@ -620,7 +627,7 @@ TEST(UEventsTest, ConcurrentPostingAndDispatchingDeliversEveryEvent)
     std::vector<std::thread> threads;
     for(int t = 0; t < posters; ++t)
     {
-        threads.emplace_back([&handler]() {
+        threads.emplace_back([perPoster]() {
             for(int i = 0; i < perPoster; ++i)
             {
                 UEventsManager::post(new TestEvent(i), true);

@@ -25,8 +25,9 @@ protected:
     }
     
 private:
-    int counter_;
-    bool started_;
+    // Written by the thread, read by the test
+    std::atomic<int> counter_;
+    std::atomic<bool> started_;
 };
 
 // Thread that runs multiple iterations
@@ -50,7 +51,7 @@ protected:
     }
     
 private:
-    int counter_;
+    std::atomic<int> counter_; // written by the thread, read by the test
     int maxIterations_;
 };
 
@@ -368,11 +369,11 @@ TEST(UThreadTest, StateReadFromAnotherThreadStaysConsistent)
     SimpleThread thread;
     thread.start();
 
+    // The thread may end between two accessor calls, so each iteration reads the state once.
     bool sawRunning = false;
-    while(thread.isCreating() || thread.isRunning())
+    while(thread.isRunning())
     {
         sawRunning = true;
-        EXPECT_FALSE(thread.isIdle());
         std::this_thread::yield();
     }
     thread.join();
@@ -380,6 +381,7 @@ TEST(UThreadTest, StateReadFromAnotherThreadStaysConsistent)
     EXPECT_TRUE(sawRunning);
     EXPECT_FALSE(thread.isCreating());
     EXPECT_FALSE(thread.isRunning());
+    EXPECT_TRUE(thread.isIdle());
 }
 
 // kill() from another thread writes the same state the worker reads in ThreadMain(): the

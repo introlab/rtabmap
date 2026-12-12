@@ -178,8 +178,8 @@ public:
 	 */
     bool isKilled() const;
 
-    Handle getThreadHandle() const {return handle_;}
-    unsigned long getThreadId() const {return threadId_;}
+    Handle getThreadHandle() const {UScopeMutex lock(idMutex_); return handle_;}
+    unsigned long getThreadId() const {UScopeMutex lock(idMutex_); return threadId_;}
 
 protected:
 
@@ -272,8 +272,11 @@ private:
      * isKilled()/isCreating()/isRunning()/isIdle(), so it must be atomic. */
     std::atomic<State> state_; 	/* The thread state. */
     Priority priority_; 	/* The thread priority. */
+    /* The handle and id are written by start() and by the thread itself when it ends, and
+     * read by join(), kill() and the getters from other threads: idMutex_ protects them. */
     Handle handle_; 	/* The thread handle. */
     unsigned long threadId_; /* The thread id. */
+    UMutex idMutex_;	/* Mutex protecting handle_ and threadId_. */
     int cpuAffinity_; /* The cpu affinity. */
     UMutex killSafelyMutex_;	/* Mutex used to protect the kill() method. */
     UMutex runningMutex_;	    /* Mutex used to notify the join method when the thread has finished. */
