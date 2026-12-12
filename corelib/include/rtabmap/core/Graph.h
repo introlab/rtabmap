@@ -248,8 +248,8 @@ struct MaxGraphErrors
  *    - Normal link: `t = T_from⁻¹ · T_to`
  *    - Landmark (`from < 0`): `t = T_to⁻¹ · T_from`, link measurement inverted
  * 3. Compares `t` to the link transform:
- *    - **Linear error:** max |Δx|, |Δy|, and |Δz| (z ignored when @p for3DoF is true).
- *    - **Angular error:** full 3D angle between `t` and the link, or yaw-only if @p for3DoF;
+ *    - **Linear error:** max |Δx|, |Δy|, and |Δz| (z ignored when @p slam2D is true).
+ *    - **Angular error:** full 3D angle between `t` and the link, or yaw-only if @p slam2D;
  *      skipped for @ref Link::kLandmark when the information matrix does not constrain yaw.
  * 4. Normalizes by link uncertainty: `error / sqrt(variance)` using the link information
  *    matrix (largest diagonal variance for translation/rotation).
@@ -259,13 +259,38 @@ struct MaxGraphErrors
  *
  * @param poses Optimized node poses (must contain every `from` and `to` id used).
  * @param links Graph constraints (typically `std::multimap<int, Link>` keyed by `from`).
- * @param for3DoF If true, linear error uses x/y only and angular error compares yaw only.
+ * @param slam2D If the graph is 2D (e.g., @ref Optimizer::isSlam2d(), with @ref Parameters::kRegForce3DoF()): linear error uses x/y only and angular error compares yaw only.
  * @return @ref MaxGraphErrors; fields stay `-1` when no valid link was checked or on early abort.
  */
 MaxGraphErrors RTABMAP_CORE_EXPORT computeMaxGraphErrors(
 		const std::map<int, Transform> & poses,
 		const std::multimap<int, Link> & links,
-		bool for3DoF = false);
+		bool slam2D = false);
+
+/**
+ * @brief Checks the errors of an optimized graph against a maximum error ratio
+ *        (e.g., @ref Parameters::kRGBDOptimizeMaxError()).
+ *
+ * Computes the errors with @ref computeMaxGraphErrors(), then checks the linear
+ * and the angular error ratios independently. If @p maxErrorRatio is 0 (no
+ * check), a huge error (ratio > 100) is still logged as an error, unless the
+ * optimizer is robust.
+ *
+ * @param poses Optimized node poses.
+ * @param links Graph constraints.
+ * @param maxErrorRatio Maximum error ratio (error / standard deviation of the link), 0 to only log huge errors.
+ * @param robust If the optimizer is robust (huge errors are expected on outliers, not logged).
+ * @param slam2D If the graph is 2D (e.g., @ref Optimizer::isSlam2d(), with @ref Parameters::kRegForce3DoF()), see @ref computeMaxGraphErrors().
+ * @param errorsOut Optional, the errors computed.
+ * @return An empty string if the errors are accepted, otherwise the reason of the rejection.
+ */
+std::string RTABMAP_CORE_EXPORT checkMaxGraphErrors(
+		const std::map<int, Transform> & poses,
+		const std::multimap<int, Link> & links,
+		float maxErrorRatio,
+		bool robust,
+		bool slam2D = false,
+		MaxGraphErrors * errorsOut = 0);
 
 /**
  * @brief Maximum information-matrix diagonal over odometry neighbor links.

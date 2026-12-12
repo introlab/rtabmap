@@ -1,6 +1,7 @@
 
 SET(SRC_FILES
     Rtabmap.cpp
+    LoopClosureLocalSearch.cpp
     RtabmapThread.cpp
     
     Statistics.cpp

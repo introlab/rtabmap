@@ -650,15 +650,44 @@ public:
 	 *
 	 * @param clusterRadiusMax Maximum metric distance (m) between two candidate nodes.
 	 * @param clusterAngle Maximum angular distance (rad) between two candidate nodes.
-	 * @param iterations Number of refinement passes.
+	 * @param iterations Number of passes: each pass clusters the poses optimized with the
+	 *        loop closures found by the previous ones, until no loop closures are found.
 	 * @param intraSession Include loop closures within the same map session.
 	 * @param interSession Include loop closures between different map sessions.
 	 * @param state Optional progress sink; cancellation requests are honored.
 	 * @param clusterRadiusMin Minimum metric distance (m); pairs closer than this are
 	 *        considered already linked through neighbor links.
 	 * @param toFromMapId If >=0, restrict candidate pairs to nodes belonging to this map id.
-	 * @return Number of loop closures added, or -1 on error
-	 *         (e.g. not in RGB-D mode, no optimizer iterations).
+	 * @param fromNodeId If >0, restrict candidate pairs to those with at least one node
+	 *        with id >= fromNodeId (and <= toNodeId if set). 0 means no lower bound.
+	 * @param toNodeId If >0, restrict candidate pairs to those with at least one node
+	 *        with id <= toNodeId (and >= fromNodeId if set). 0 means no upper bound.
+	 *        If both are set, fromNodeId should be <= toNodeId, otherwise -1 is returned.
+	 * @param keepLoopClosuresOnCancel If true, when @p state is canceled (or its callback
+	 *        returns false), stop the detection but still add the loop closures found so far,
+	 *        and return their count. If false, they are discarded and -1 is returned.
+	 * @param threads Number of loop closure candidates registered and validated in parallel
+	 *        (OpenMP), each one with its own graph optimizer, against the graph as it was at
+	 *        the beginning of their batch. Candidates of a batch don't share nodes. If more than
+	 *        one is accepted in a batch, they are verified together (by the next validations
+	 *        including them, or by a joint optimization). If they are not valid together, they
+	 *        are checked again one by one (in clusters order) to keep the ones that fit, and the
+	 *        candidates rejected because of them are checked again: the result is the same as
+	 *        with one thread. 0 means the number of cores. Registrations are done one at a time
+	 *        if the registration pipeline is not thread-safe (re-extracted features, learned
+	 *        matchers, local bundle adjustment). Only the nodes with the data required by the
+	 *        registration are checked: features without their re-extraction
+	 *        (@ref Parameters::kRGBDLoopClosureReextractFeatures()) with visual registration or
+	 *        without guess (@ref Parameters::kRGBDProximityBySpace() false), and scans with ICP.
+	 * @param dryRun If true, the loop closures are detected but not added to the map.
+	 * @param cacheSizeMB Size (MB) of a cache of the nodes loaded for registration, which are
+	 *        then not loaded again from the database for the next candidates they are in
+	 *        (the least recently used are removed when it is full). 0 disables the cache.
+	 * @param loopClosures Optional output: the loop closures detected (added to the map, unless
+	 *        @p dryRun). With @p dryRun, they can be added later with @ref addLoopClosures().
+	 * @return Number of loop closures added (detected if @p dryRun), or -1 on error
+	 *         (e.g. not in RGB-D mode, no optimizer iterations) or on cancellation
+	 *         (unless @p keepLoopClosuresOnCancel is true).
 	 */
 	int detectMoreLoopClosures(
 			float clusterRadiusMax = 0.5f,
@@ -668,7 +697,39 @@ public:
 			bool interSession = true,
 			const ProgressState * state = 0,
 			float clusterRadiusMin = 0.0f,
-			int toFromMapId = -1);
+			int toFromMapId = -1,
+			int fromNodeId = 0,
+			int toNodeId = 0,
+			bool keepLoopClosuresOnCancel = false,
+			int threads = 1,
+			bool dryRun = false,
+			int cacheSizeMB = 0,
+			std::list<Link> * loopClosures = 0);
+	/**
+	 * @brief Adds loop closures to the map, e.g., the ones detected by
+	 *        @ref detectMoreLoopClosures() with dryRun=true.
+	 *
+	 * Links can be added in mapping and localization modes, but only between
+	 * nodes of the map (not the temporary localization nodes), and not if the
+	 * database is read-only (@ref Parameters::kMemLocalizationReadOnly()).
+	 * Virtual links (@ref Link::kVirtualClosure, temporary), duplicates (a link
+	 * between the same nodes as a previous one in the list, in either direction)
+	 * and links between nodes already linked are ignored with a warning. The other links are then validated: the current local
+	 * optimized graph (or the global graph if some links have nodes not in it,
+	 * e.g., in LTM, including maps not linked to the current one) is optimized
+	 * with them, and its errors are checked with @ref Parameters::kRGBDOptimizeMaxError().
+	 * If the optimization fails, the errors are too large, or a link is not
+	 * connected to the graph, none of them is added. Otherwise, they are added to
+	 * @ref Memory (and to the database for the nodes not in working memory), and
+	 * the local graph is updated. The saved global occupancy grid is cleared, as
+	 * the graph changed.
+	 *
+	 * @param loopClosures The links to add.
+	 * @return The number of links added, or -1 if they were rejected, a node is
+	 *         not a node of the map, the database is read-only or not in RGB-D
+	 *         SLAM mode.
+	 */
+	int addLoopClosures(const std::list<Link> & loopClosures);
 	/**
 	 * @brief Runs a global bundle adjustment over the optimized graph.
 	 *
@@ -910,6 +971,8 @@ public:
 	void adjustLikelihood(std::map<int, float> & likelihood) const;
 
 private:
+	// Add loop closures to memory and update the local optimized graph
+	int addLoopClosuresToMap(const std::list<Link> & loopClosures, const std::map<int, Transform> & guessPoses);
 	void setInitialGuessFromPreviousMaps(
 			int fromId,
 			const std::map<int, Transform> & guessPoses,

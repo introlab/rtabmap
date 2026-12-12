@@ -48,6 +48,17 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 using namespace rtabmap;
 
+// The graphs include the landmarks (negative ids): count nodes and landmarks separately
+size_t nodesCount(const std::map<int, Transform> & poses)
+{
+	return std::distance(poses.lower_bound(1), poses.end());
+}
+std::string landmarksCount(const std::map<int, Transform> & poses)
+{
+	size_t landmarks = poses.size() - nodesCount(poses);
+	return landmarks?uFormat(", %ld landmarks", landmarks):"";
+}
+
 void showUsage(const char * exec)
 {
 	printf("\nUsage:\n"
@@ -218,8 +229,8 @@ int main(int argc, char * argv[])
 
 		if(isWholeGraphConnected)
 		{
-			printf("The whole global graph is connected to all nodes of WM/LTM (%ld/%ld).\n",
-				posesOut.size(), ids.size());
+			printf("The whole global graph is connected to all nodes of WM/LTM (%ld/%ld%s).\n",
+				nodesCount(posesOut), ids.size(), landmarksCount(posesOut).c_str());
 		}
 		else {
 			//Count number of nodes not in global graph that are in WM
@@ -232,16 +243,16 @@ int main(int argc, char * argv[])
 			}
 			if(missing>0)
 			{
-				printf("The whole global graph is not connected to all nodes of WM/LTM (%ld/%ld) "
+				printf("The whole global graph is not connected to all nodes of WM/LTM (%ld/%ld%s) "
 					"with some (%d) of the disconnected nodes in WM.%s\n",
-					posesOut.size(), ids.size(), missing,
+					nodesCount(posesOut), ids.size(), landmarksCount(posesOut).c_str(), missing,
 					removeAllOrphanNodes?"":" You may consider using --remove_all_orphan_nodes to remove these nodes from WM if necessary.");
 			}
 			else
 			{
-				printf("The whole global graph is not connected to all nodes of WM/LTM (%ld/%ld), "
+				printf("The whole global graph is not connected to all nodes of WM/LTM (%ld/%ld%s), "
 					"though no disconnected nodes are in WM.\n",
-					posesOut.size(), ids.size());
+					nodesCount(posesOut), ids.size(), landmarksCount(posesOut).c_str());
 			}
 		}
 	}
@@ -322,7 +333,7 @@ int main(int argc, char * argv[])
 		ids = memory.getAllSignatureIds();
 
 		// Check if some nodes got disconnected from the global graph
-		size_t totalBefore = poses.size();
+		size_t totalBefore = nodesCount(poses);
 		poses.clear();
 		constraints.clear();
 		memory.getMetricConstraints(ids, poses, constraints, false, true);
@@ -344,8 +355,8 @@ int main(int argc, char * argv[])
 				printf("Option %s is enabled, let's cleanup WM and LTM "
 					"%ld from nodes not in the global graph anymore (%ld -> reduced to %ld -> %ld connected globally).\n",
 					removeAllOrphanNodes?"--remove_all_orphan_nodes":"--remove_orphan_nodes",
-					poses.size()-posesOut.size(),
-					totalBefore, ids.size(), posesOut.size());
+					nodesCount(poses)-nodesCount(posesOut),
+					totalBefore, ids.size(), nodesCount(posesOut));
 				// Not all graph is connected anymore while it was before reduction: 
 				// that means we created orphan nodes, remove them
 				int transferred = 0;
@@ -373,14 +384,15 @@ int main(int argc, char * argv[])
 				printf("[Warning] After graph reduction, the global graph is not all "
 					"connected anymore while it was before (%ld -> reduced to %ld -> %ld connected globally). "
 					"Add %s option to remove the %ld orphan nodes from WM and LTM.\n",
-					totalBefore, ids.size(), posesOut.size(),
+					totalBefore, ids.size(), nodesCount(posesOut),
 					removeAllOrphanNodes?"--remove_all_orphan_nodes":"--remove_orphan_nodes",
-					poses.size()-posesOut.size());
+					nodesCount(poses)-nodesCount(posesOut));
 			}
 		}
 		else
 		{
-			printf("Whole optimized graph is still all connected after graph reduction (%ld/%ld)\n", posesOut.size(), ids.size());
+			printf("Whole optimized graph is still all connected after graph reduction (%ld/%ld%s)\n",
+				nodesCount(posesOut), ids.size(), landmarksCount(posesOut).c_str());
 		}
 	} // else: we cannot detect orphan nodes if the original graph was not all connected.
 

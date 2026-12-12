@@ -198,6 +198,30 @@ public:
 			int * iterationsDone = 0);
 
 	/**
+	 * @brief Initial guess computed session by session, for graphs whose poses
+	 *        chained from the root (see @ref getConnectedGraph()) are too far from
+	 *        the solution for @ref optimize() to converge to it.
+	 *
+	 * Each connected component of each session (map id) is optimized alone, from
+	 * its poses chained along its own links, then the components are placed
+	 * rigidly relative to each other with the links between them, starting from
+	 * the component of @p rootId (which keeps its pose). Landmarks are placed from
+	 * a node observing them. Nodes of components not connected to the root's one
+	 * keep their pose from @p poses.
+	 *
+	 * @param rootId  Root of the graph, must be in @p poses.
+	 * @param poses   Poses of the connected graph (e.g., from @ref getConnectedGraph()).
+	 * @param links   Links of the connected graph.
+	 * @param mapIds  Map id (session) of each node. Nodes without one are in the same session.
+	 * @return The initial guess, same key set as @p poses.
+	 */
+	std::map<int, Transform> computeInitialGuessPerSession(
+			int rootId,
+			const std::map<int, Transform> & poses,
+			const std::multimap<int, Link> & links,
+			const std::map<int, int> & mapIds);
+
+	/**
 	 * @brief Pose-graph optimization (single shot).
 	 *
 	 * Convenience overload that discards the output covariance. See the covariance-returning

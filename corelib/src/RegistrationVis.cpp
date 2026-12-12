@@ -1730,6 +1730,8 @@ Transform RegistrationVis::computeTransformationImpl(
 			{
 				UASSERT((fromSignature.sensorData().stereoCameraModels().size() == 1 && fromSignature.sensorData().stereoCameraModels()[0].isValidForProjection()) || (fromSignature.sensorData().cameraModels().size() == 1 && fromSignature.sensorData().cameraModels()[0].isValidForProjection()));
 				const CameraModel & cameraModel = fromSignature.sensorData().stereoCameraModels().size()?fromSignature.sensorData().stereoCameraModels()[0].left():fromSignature.sensorData().cameraModels()[0];
+				// "to" camera model may not be the same (e.g., camera moved relative to the base between both signatures)
+				const CameraModel & cameraModelTo = toSignature.sensorData().stereoCameraModels().size()?toSignature.sensorData().stereoCameraModels()[0].left():toSignature.sensorData().cameraModels()[0];
 
 				// we only need the camera transform, send guess words3 for scale estimation
 				Transform cameraTransform;
@@ -1756,6 +1758,7 @@ Transform RegistrationVis::computeTransformationImpl(
 						wordsA,
 						wordsB,
 						cameraModel,
+						cameraModelTo,
 						cameraTransform,
 						_PnPReprojError,
 						0.99f,
@@ -1785,19 +1788,19 @@ Transform RegistrationVis::computeTransformationImpl(
 						else
 						{
 							msg = uFormat("Variance is too high! (Max %s=%f, variance=%f)", Parameters::kVisEpipolarGeometryVar().c_str(), _epipolarGeometryVar, variance);
-							UINFO("%s", msg.c_str());
+							UDEBUG("%s", msg.c_str());
 						}
 					}
 					else
 					{
 						msg = uFormat("Not enough inliers %d < %d", (int)inliers3D.size(), _minInliers);
-						UINFO("%s", msg.c_str());
+						UDEBUG("%s", msg.c_str());
 					}
 				}
 				else
 				{
 					msg = uFormat("No camera transform found");
-					UINFO("%s", msg.c_str());
+					UDEBUG("%s", msg.c_str());
 				}
 			}
 			else 
@@ -1935,7 +1938,7 @@ Transform RegistrationVis::computeTransformationImpl(
 					{
 						msg = uFormat("Not enough inliers %d/%d (matches=%d) between %d and %d",
 								(int)inliers.size(), _minInliers, (int)matches.size(), fromSignature.id(), toSignature.id());
-						UINFO("%s", msg.c_str());
+						UDEBUG("%s", msg.c_str());
 					}
 					else if(this->force3DoF())
 					{
@@ -1946,7 +1949,7 @@ Transform RegistrationVis::computeTransformationImpl(
 				{
 					msg = uFormat("Not enough features in images (old=%d, new=%d, min=%d)",
 							(int)fromSignature.getWords3().size(), (int)toSignature.getWords().size(), _minInliers);
-					UINFO("%s", msg.c_str());
+					UDEBUG("%s", msg.c_str());
 				}
 			}
 
@@ -1989,7 +1992,7 @@ Transform RegistrationVis::computeTransformationImpl(
 				{
 					msg = uFormat("Not enough inliers %d/%d (matches=%d) between %d and %d",
 							(int)inliers.size(), _minInliers, (int)matches.size(), fromSignature.id(), toSignature.id());
-					UINFO("%s", msg.c_str());
+					UDEBUG("%s", msg.c_str());
 				}
 				else if(this->force3DoF())
 				{
@@ -2000,7 +2003,7 @@ Transform RegistrationVis::computeTransformationImpl(
 			{
 				msg = uFormat("Not enough 3D features in images (old=%d, new=%d, min=%d)",
 						(int)fromSignature.getWords3().size(), (int)toSignature.getWords3().size(), _minInliers);
-				UINFO("%s", msg.c_str());
+				UDEBUG("%s", msg.c_str());
 			}
 		}
 

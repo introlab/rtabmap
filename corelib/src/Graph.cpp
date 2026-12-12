@@ -949,7 +949,7 @@ Transform calcRMSE (
 MaxGraphErrors computeMaxGraphErrors(
 		const std::map<int, Transform> & poses,
 		const std::multimap<int, Link> & links,
-		bool force3DoF)
+		bool slam2D)
 {
 	MaxGraphErrors maxError;
 
@@ -993,7 +993,7 @@ MaxGraphErrors computeMaxGraphErrors(
 			float linearError = uMax3(
 					fabs(linkT.x() - t.x()),
 					fabs(linkT.y() - t.y()),
-					force3DoF?0:fabs(linkT.z() - t.z()));
+					slam2D?0:fabs(linkT.z() - t.z()));
 			UASSERT(iter->second.transVariance(false)>0.0);
 			float stddevLinear = sqrt(iter->second.transVariance(false));
 			float linearErrorRatio = linearError/stddevLinear;
@@ -1009,7 +1009,7 @@ MaxGraphErrors computeMaxGraphErrors(
 				1.0 / static_cast<double>(iter->second.infMatrix().at<double>(5,5)) < 9999.0)
 			{
 				float angularError = 0.0f;
-				if(force3DoF)
+				if(slam2D)
 				{
 					float opt_roll,opt_pitch,opt_yaw;
 					float link_roll,link_pitch,link_yaw;
@@ -1036,6 +1036,85 @@ MaxGraphErrors computeMaxGraphErrors(
 		}
 	}
 	return maxError;
+}
+
+std::string checkMaxGraphErrors(
+		const std::map<int, Transform> & optimizedPoses,
+		const std::multimap<int, Link> & linksOut,
+		float maxErrorRatio,
+		bool robust,
+		bool slam2D,
+		MaxGraphErrors * errorsOut)
+{
+	MaxGraphErrors maxGraphErrors = computeMaxGraphErrors(optimizedPoses, linksOut, slam2D);
+	if(errorsOut)
+	{
+		*errorsOut = maxGraphErrors;
+	}
+	// Linear and angular errors are checked independently: the angular error is
+	// computed for a subset of the links of the linear error (e.g., not for
+	// landmarks without orientation), so the angular link is valid only if the
+	// linear link is valid.
+	std::string rejection;
+	if(maxGraphErrors.linearLink.isValid())
+	{
+		UINFO("Max optimization linear error = %f m (link %d->%d)", maxGraphErrors.linear, maxGraphErrors.linearLink.from(), maxGraphErrors.linearLink.to());
+		if(maxErrorRatio > 0.0f && maxGraphErrors.linearRatio > maxErrorRatio)
+		{
+			rejection = uFormat("graph error is too large after optimization (%f m for edge %d->%d with ratio %f > std=%f m). "
+						"\"%s\" is %f.",
+						maxGraphErrors.linear,
+						maxGraphErrors.linearLink.from(),
+						maxGraphErrors.linearLink.to(),
+						maxGraphErrors.linearRatio,
+						sqrt(maxGraphErrors.linearLink.transVariance()),
+						Parameters::kRGBDOptimizeMaxError().c_str(),
+						maxErrorRatio);
+		}
+		else if(maxErrorRatio == 0.0f && maxGraphErrors.linearRatio>100 && !robust)
+		{
+			UERROR("Huge optimization error detected!"
+					"Linear error ratio of %f (edge %d->%d, type=%d, abs error=%f m, stddev=%f m). You may consider "
+					"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
+					maxGraphErrors.linearRatio,
+					maxGraphErrors.linearLink.from(),
+					maxGraphErrors.linearLink.to(),
+					maxGraphErrors.linearLink.type(),
+					maxGraphErrors.linear,
+					sqrt(maxGraphErrors.linearLink.transVariance()),
+					Parameters::kRGBDOptimizeMaxError().c_str());
+		}
+	}
+	if(rejection.empty() && maxGraphErrors.angularLink.isValid())
+	{
+		UINFO("Max optimization angular error = %f deg (link %d->%d)", maxGraphErrors.angular*180.0f/M_PI, maxGraphErrors.angularLink.from(), maxGraphErrors.angularLink.to());
+		if(maxErrorRatio > 0.0f && maxGraphErrors.angularRatio > maxErrorRatio)
+		{
+			rejection = uFormat("graph error is too large after optimization (%f deg for edge %d->%d with ratio %f > std=%f deg). "
+						"\"%s\" is %f.",
+						maxGraphErrors.angular*180.0f/M_PI,
+						maxGraphErrors.angularLink.from(),
+						maxGraphErrors.angularLink.to(),
+						maxGraphErrors.angularRatio,
+						sqrt(maxGraphErrors.angularLink.rotVariance())*180.0f/M_PI,
+						Parameters::kRGBDOptimizeMaxError().c_str(),
+						maxErrorRatio);
+		}
+		else if(maxErrorRatio == 0.0f && maxGraphErrors.angularRatio>100 && !robust)
+		{
+			UERROR("Huge optimization error detected!"
+					"Angular error ratio of %f (edge %d->%d, type=%d, abs error=%f deg, stddev=%f deg). You may consider "
+					"enabling \"%s\" to reject those bad optimizations by setting it to a non null value!",
+					maxGraphErrors.angularRatio,
+					maxGraphErrors.angularLink.from(),
+					maxGraphErrors.angularLink.to(),
+					maxGraphErrors.angularLink.type(),
+					maxGraphErrors.angular*180.0f/M_PI,
+					sqrt(maxGraphErrors.angularLink.rotVariance())*180.0f/M_PI,
+					Parameters::kRGBDOptimizeMaxError().c_str());
+		}
+	}
+	return rejection;
 }
 
 std::vector<double> getMaxOdomInf(const std::multimap<int, Link> & links)

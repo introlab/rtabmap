@@ -39,9 +39,11 @@ set(corelib_test_sources
 	test_memory.cpp                     #Memory.h
 	test_markerdetector.cpp             #MarkerDetector.h
 	test_rtabmap.cpp                    #Rtabmap.h
+	test_loopclosurelocalsearch.cpp     #LoopClosureLocalSearch.h (private, corelib/src)
 	test_laserscan.cpp                  #LaserScan.h
 	test_link.cpp                       #Link.h
 	test_optimizer.cpp                  #Optimizer.h
+	test_optimizer_gtsam_isam2.cpp      #optimizer/OptimizerGTSAM.h (iSAM2 incremental)
 	test_gps.cpp                        #GPS.h
 	test_parameters.cpp                 #Parameters.h
 	test_recovery.cpp                   #Recovery.h
@@ -82,6 +84,8 @@ ENDIF(GTSAM_FOUND)
 
 add_executable(test_corelib ${corelib_test_sources})
 target_link_libraries(test_corelib GTest::gtest_main rtabmap_core)
+# Private headers of rtabmap_core (e.g., LoopClosureLocalSearch.h)
+target_include_directories(test_corelib PRIVATE ${CMAKE_SOURCE_DIR}/corelib/src)
 
 IF(GTSAM_FOUND)
 	target_link_libraries(test_corelib gtsam)
