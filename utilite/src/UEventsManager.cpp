@@ -180,20 +180,16 @@ void UEventsManager::dispatchEvents()
     std::list<std::pair<UEvent*, const UEventsSender*> >::iterator it;
     std::list<std::pair<UEvent*, const UEventsSender*> > eventsBuf;
 
-    // Check, copy and clear under the same lock: other threads can post events
+    // Check and take the events under the same lock: other threads can post events
     // while events are handled, so events_ must not be read outside eventsMutex_.
-    eventsMutex_.lock();
     {
-        if(events_.size() == 0)
+        UScopeMutex lock(eventsMutex_);
+        if(events_.empty())
         {
-            eventsMutex_.unlock();
             return;
         }
-
-        eventsBuf = events_;
-        events_.clear();
+        eventsBuf.swap(events_);
     }
-    eventsMutex_.unlock();
 
 	// Past events to handlers
 	for(it=eventsBuf.begin(); it!=eventsBuf.end(); ++it)
