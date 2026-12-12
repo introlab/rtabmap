@@ -5723,11 +5723,17 @@ cv::Mat DBDriverSqlite3::loadOptimizedMeshQuery(
 				{
 					cv::Mat serializedPolygons = uncompressData(cv::Mat(1, dataSize, CV_8UC1, (void *)data));
 					UDEBUG("serializedPolygons=%d", serializedPolygons.cols);
-					UASSERT(serializedPolygons.total());
+					UASSERT_MSG(serializedPolygons.type() == CV_32SC1 && serializedPolygons.rows == 1 && serializedPolygons.total(),
+							uFormat("Corrupted polygons block (type=%d %dx%d)", serializedPolygons.type(), serializedPolygons.cols, serializedPolygons.rows).c_str());
 					for(int t=0; t<serializedPolygons.cols; ++t)
 					{
-						UASSERT(serializedPolygons.at<int>(t) > 0);
-						std::vector<std::vector<RTABMAP_PCL_INDEX> > materialPolygons(serializedPolygons.at<int>(t), std::vector<RTABMAP_PCL_INDEX>(polygonSize));
+						int materialPolygonCount = serializedPolygons.at<int>(t);
+						UASSERT(materialPolygonCount > 0);
+						// The values come from the database, which can be crafted.
+						UASSERT_MSG((long long)t + 1 + (long long)materialPolygonCount * (long long)polygonSize <= (long long)serializedPolygons.cols,
+								uFormat("Corrupted polygons block (t=%d count=%d polygonSize=%d cols=%d)",
+										t, materialPolygonCount, polygonSize, serializedPolygons.cols).c_str());
+						std::vector<std::vector<RTABMAP_PCL_INDEX> > materialPolygons(materialPolygonCount, std::vector<RTABMAP_PCL_INDEX>(polygonSize));
 						++t;
 						UASSERT(t < serializedPolygons.cols);
 						UDEBUG("materialPolygons=%d", (int)materialPolygons.size());
@@ -5752,14 +5758,23 @@ cv::Mat DBDriverSqlite3::loadOptimizedMeshQuery(
 					{
 						cv::Mat serializedTexCoords = uncompressData(cv::Mat(1, dataSize, CV_8UC1, (void *)data));
 						UDEBUG("serializedTexCoords=%d", serializedTexCoords.cols);
-						UASSERT(serializedTexCoords.total());
+						UASSERT_MSG(serializedTexCoords.type() == CV_32FC1 && serializedTexCoords.rows == 1 && serializedTexCoords.total(),
+								uFormat("Corrupted texture coordinates block (type=%d %dx%d)", serializedTexCoords.type(), serializedTexCoords.cols, serializedTexCoords.rows).c_str());
 						for(int t=0; t<serializedTexCoords.cols; ++t)
 						{
-							UASSERT_MSG(int(serializedTexCoords.at<float>(t)) > 0, uFormat("serializedTexCoords.at<float>(%d)=%f", t, serializedTexCoords.at<float>(t)).c_str());
+							// The count is saved as a float: check it is in int range before the cast
+							// (also rejects NaN), as an out-of-range conversion is undefined behavior.
+							const float materialtexCoordsCountF = serializedTexCoords.at<float>(t);
+							UASSERT_MSG(materialtexCoordsCountF >= 1.0f && materialtexCoordsCountF < 2147483648.0f, uFormat("serializedTexCoords.at<float>(%d)=%f", t, materialtexCoordsCountF).c_str());
+							int materialtexCoordsCount = int(materialtexCoordsCountF);
+							// The values come from the database, which can be crafted.
+							UASSERT_MSG((long long)t + 1 + (long long)materialtexCoordsCount * 2 <= (long long)serializedTexCoords.cols,
+									uFormat("Corrupted texture coordinates block (t=%d count=%d cols=%d)",
+											t, materialtexCoordsCount, serializedTexCoords.cols).c_str());
 #if PCL_VERSION_COMPARE(>=, 1, 8, 0)
-							std::vector<Eigen::Vector2f, Eigen::aligned_allocator<Eigen::Vector2f> > materialtexCoords(int(serializedTexCoords.at<float>(t)));
+							std::vector<Eigen::Vector2f, Eigen::aligned_allocator<Eigen::Vector2f> > materialtexCoords(materialtexCoordsCount);
 #else
-							std::vector<Eigen::Vector2f> materialtexCoords(int(serializedTexCoords.at<float>(t)));
+							std::vector<Eigen::Vector2f> materialtexCoords(materialtexCoordsCount);
 #endif
 							++t;
 							UASSERT(t < serializedTexCoords.cols);
