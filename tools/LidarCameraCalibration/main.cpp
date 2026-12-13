@@ -1539,11 +1539,18 @@ int main(int argc, char * argv[])
 		float x, y, z, roll, pitch, yaw;
 		X.getTranslationAndEulerAngles(x, y, z, roll, pitch, yaw);
 		const std::string correction = uFormat("%.6f %.6f %.6f %.6f %.6f %.6f", x, y, z, roll, pitch, yaw);
+		// Next to the input database: <name>_calibrated.db.
+		std::string outputPath = databasePath;
+		if(outputPath.size() > 3 && outputPath.compare(outputPath.size() - 3, 3, ".db") == 0)
+		{
+			outputPath.resize(outputPath.size() - 3);
+		}
+		outputPath += "_calibrated.db";
 		if(nodeCameras <= 1)
 		{
 			printf("\nTo reprocess the database with the corrected camera transforms:\n"
-					"    rtabmap-reprocess -cam_tf_correction \"%s\" \"%s\" output.db\n",
-					correction.c_str(), databasePath.c_str());
+					"    rtabmap-reprocess -cam_tf_correction \"%s\" \"%s\" \"%s\"\n",
+					correction.c_str(), databasePath.c_str(), outputPath.c_str());
 		}
 		else
 		{
@@ -1557,8 +1564,8 @@ int main(int argc, char * argv[])
 			printf("\nThis is camera %d's correction. To reprocess the database with the corrected camera\n"
 					"transforms, once each camera is calibrated (--camera), one correction per camera\n"
 					"(\"0 0 0 0 0 0\" to keep one as it is):\n"
-					"    rtabmap-reprocess -cam_tf_correction \"%s\" \"%s\" output.db\n",
-					cameraIndex, corrections.c_str(), databasePath.c_str());
+					"    rtabmap-reprocess -cam_tf_correction \"%s\" \"%s\" \"%s\"\n",
+					cameraIndex, corrections.c_str(), databasePath.c_str(), outputPath.c_str());
 		}
 	}
 	if(!cameraTf.isNull())

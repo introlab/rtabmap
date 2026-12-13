@@ -116,13 +116,13 @@ It is also worth running it again with other values of `--decimation`, `--intens
 
 ## Reprocessing the database with the calibration
 
-The database can be reprocessed with the corrected camera transforms, without mapping again. The tool prints the `rtabmap-reprocess` command to do it, with the correction `X`:
+The database can be reprocessed with the corrected camera transforms, without mapping again. The tool prints the `rtabmap-reprocess` command to do it, with the correction `X`, writing the reprocessed database next to the input one with a `_calibrated` suffix:
 
 ```bash
 $ rtabmap-lidarCameraCalibration --assemble 1 map.db
 ...
 To reprocess the database with the corrected camera transforms:
-    rtabmap-reprocess -cam_tf_correction "0.000000 0.000000 0.000000 0.001392 -0.002495 0.000992" "map.db" output.db
+    rtabmap-reprocess -cam_tf_correction "0.000000 0.000000 0.000000 0.001392 -0.002495 0.000992" "map.db" "map_calibrated.db"
 ```
 
 `-cam_tf_correction "x y z roll pitch yaw"` multiplies the camera's local transform of every node by `X`, in the camera's body frame (the left lens' for a stereo camera), as the tool estimates it: the base to camera transform `B` becomes `B * X` in each node. What differs between the nodes' transforms is kept, so this is exact also when they are not all the same:
@@ -137,7 +137,7 @@ With several cameras, one correction per camera is given, separated by `;`, in t
 If the depth images were made from the lidar when mapping (e.g., `gen_depth` with rtabmap_ros, for a camera without depth), they were projected with the old transform: add `-depth_from_scan` to make them again from the nodes' scans with the corrected one, with the same resolution and hole filling as when mapping (e.g., rtabmap_ros' `gen_depth_decimation:=4 gen_depth_fill_holes_size:=2` is `-depth_from_scan_decimation 4 -depth_from_scan_fill_holes 2`). A depth image from the camera itself (stereo, as the ZED's, or RGB-D) is in the camera's frame, and does not change.
 
 ```bash
-$ rtabmap-reprocess -cam_tf_correction "..." -depth_from_scan -depth_from_scan_decimation 4 -depth_from_scan_fill_holes 2 map.db output.db
+$ rtabmap-reprocess -cam_tf_correction "..." -depth_from_scan -depth_from_scan_decimation 4 -depth_from_scan_fill_holes 2 map.db map_calibrated.db
 ```
 
 Running the tool on the output database should then find no correction. For example, on a netherdrone map (camera transforms moved per node by `odom_sensor_sync`) made off by (1.72, -1.72, 1.72) deg with `-cam_tf_correction "0 0 0 0.03 -0.03 0.03"`, the tool found (-1.70, 1.51, -1.71) deg (that offset, and the 0.1 deg the original map is off by), and on the database reprocessed with it, (0.02, -0.01, 0.00) deg.
