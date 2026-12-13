@@ -39,7 +39,13 @@ IF(NOT AREngine_FOUND)
    SET(ARENGINE "//")
 ENDIF(NOT AREngine_FOUND)
 
-CONFIGURE_FILE(CameraAvailability.h.in ${CMAKE_CURRENT_SOURCE_DIR}/jni/CameraAvailability.h)
+# Generated in the build directory (on jni's include path), so that the source tree can be read-only.
+# Remove a copy generated in the source tree by older versions: being next to the sources
+# including it, it would be found before the one in the build directory.
+IF(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/jni/CameraAvailability.h)
+   FILE(REMOVE ${CMAKE_CURRENT_SOURCE_DIR}/jni/CameraAvailability.h)
+ENDIF()
+CONFIGURE_FILE(CameraAvailability.h.in ${CMAKE_CURRENT_BINARY_DIR}/jni/CameraAvailability.h)
 
 
 IF(DISABLE_LOG)
