@@ -116,9 +116,11 @@ void showUsage(const char * exec)
 			"                      intensity.\n"
 			"    --sigma #.#       Fall off (pixels) of the image edges' score (default 3).\n"
 			"    --min_depth #.#   Ignore lidar points closer to the camera (m, default 0.5).\n"
-			"    --initial_rotation #.# #.# #.#  Start from this correction (roll, pitch, yaw in\n"
-			"                      deg, in the camera's body frame) instead of none, e.g., to\n"
-			"                      see from how far the result is found again (default 0 0 0).\n"
+			"    --guess \"x y z roll pitch yaw\"  Start from this correction X (m and rad, in the\n"
+			"                      camera's body frame) instead of none, e.g., a previous\n"
+			"                      result, or to see from how far the result is found again.\n"
+			"                      Same formats as --camera_tf. Without --translation, its\n"
+			"                      translation is kept as is (default: identity).\n"
 			"    --max_angular_speed #.#  Skip the nodes rotating faster than this (deg/s, mean\n"
 			"                      since the previous node, over which an assembled scan is\n"
 			"                      taken, from odometry; default 0: all).\n"
@@ -813,6 +815,23 @@ void printCorrection(const char * label, const double p[6])
 			roll * 180.0f / float(M_PI), pitch * 180.0f / float(M_PI), yaw * 180.0f / float(M_PI));
 }
 
+// A transform given as an option's value: 3, 6, 7, 9 or 12 values (as the standalone app's
+// local transform), PI_2 allowed. Null if invalid.
+Transform transformFromArgument(const char * option, std::string str)
+{
+	const std::list<std::string> values = uSplit(str, ' ');
+	if(values.size() != 3 && values.size() != 6 && values.size() != 7 && values.size() != 9 && values.size() != 12)
+	{
+		printf("Invalid %s \"%s\": expecting 3, 6, 7, 9 or 12 values.\n", option, str.c_str());
+		return Transform();
+	}
+	for(size_t pos = str.find("PI_2"); pos != std::string::npos; pos = str.find("PI_2"))
+	{
+		str.replace(pos, 4, uNumber2Str(M_PI / 2.0, 12));
+	}
+	return Transform::fromString(str);
+}
+
 int main(int argc, char * argv[])
 {
 	ULogger::setType(ULogger::kTypeConsole);
@@ -838,7 +857,7 @@ int main(int argc, char * argv[])
 	float minDepth = 0.5f;
 	float maxAngularSpeed = 0.0f;
 	float maxLinearSpeed = 0.0f;
-	double initialRotation[3] = {0, 0, 0};
+	Transform guess = Transform::getIdentity();
 	float assembleWindow = 0.0f;
 	float assembleVoxel = 0.02f;
 	Transform cameraTf;
@@ -927,25 +946,21 @@ int main(int argc, char * argv[])
 		}
 		else if(std::strcmp(argv[i], "--camera_tf") == 0 && i + 1 < argc - 1)
 		{
-			std::string str = argv[++i];
-			const std::list<std::string> values = uSplit(str, ' ');
-			if(values.size() != 3 && values.size() != 6 && values.size() != 7 && values.size() != 9 && values.size() != 12)
+			cameraTf = transformFromArgument(argv[i], argv[i + 1]);
+			if(cameraTf.isNull())
 			{
-				printf("Invalid --camera_tf \"%s\": expecting 3, 6, 7, 9 or 12 values.\n", str.c_str());
 				showUsage(argv[0]);
 			}
-			for(size_t pos = str.find("PI_2"); pos != std::string::npos; pos = str.find("PI_2"))
-			{
-				str.replace(pos, 4, uNumber2Str(M_PI / 2.0, 12));
-			}
-			cameraTf = Transform::fromString(str);
+			++i;
 		}
-		else if(std::strcmp(argv[i], "--initial_rotation") == 0 && i + 3 < argc - 1)
+		else if(std::strcmp(argv[i], "--guess") == 0 && i + 1 < argc - 1)
 		{
-			for(int k = 0; k < 3; ++k)
+			guess = transformFromArgument(argv[i], argv[i + 1]);
+			if(guess.isNull())
 			{
-				initialRotation[k] = uStr2Double(argv[++i]);
+				showUsage(argv[0]);
 			}
+			++i;
 		}
 		else
 		{
@@ -1355,12 +1370,11 @@ int main(int argc, char * argv[])
 	const CalibrationProblem problem(frames, all, minDepth);
 	printf("Solver: %s\n", solver->name());
 
-	// Discontinuities as seen with the current extrinsics (or with the initial rotation
-	// given), then again with the result.
+	// Discontinuities as seen with the current extrinsics (or with the guess given), then
+	// again with the result.
 	double initial[6] = {0, 0, 0, 0, 0, 0};
-	parametersFromMountCorrection(Transform(0, 0, 0, initialRotation[0] * M_PI / 180.0,
-			initialRotation[1] * M_PI / 180.0, initialRotation[2] * M_PI / 180.0), initial);
-	if(initialRotation[0] != 0 || initialRotation[1] != 0 || initialRotation[2] != 0)
+	parametersFromMountCorrection(guess, initial);
+	if(!guess.isIdentity())
 	{
 		printCorrection("Starting from:", initial);
 	}
@@ -1468,7 +1482,7 @@ int main(int argc, char * argv[])
 		for(size_t i = 0; i < frames.size(); ++i)
 		{
 			const std::string prefix = imagesDir + "/" + uFormat("%04d", frames[i].id);
-			// Before: from where the search started (with the initial rotation, if any).
+			// Before: from where the search started (with the guess, if any).
 			saveOverlay(frames[i], correctionFrom(initial), minDepth, prefix + "_edges_1_before.png");
 			saveOverlay(frames[i], correctionFrom(p), minDepth, prefix + "_edges_2_after.png");
 			saveCellMapOverlays(frames[i], correctionFrom(initial), decimation, creaseVoxel, minDepth, prefix, "_1_before.png");
@@ -1505,16 +1519,16 @@ int main(int argc, char * argv[])
 				"    roll pitch yaw (rad): %.6f %.6f %.6f\n\n",
 				stereoBaseline, x, y, z, roll, pitch, yaw);
 	}
-	if(initialRotation[0] != 0 || initialRotation[1] != 0 || initialRotation[2] != 0)
+	if(!guess.isIdentity())
 	{
-		// As if the database's camera transform were off by the initial rotation: what
-		// undoes it, to see that the result was found again from there.
-		const Transform X0(0, 0, 0, initialRotation[0] * M_PI / 180.0, initialRotation[1] * M_PI / 180.0, initialRotation[2] * M_PI / 180.0);
+		// As if the database's camera transform were off by the guess: what undoes it, to
+		// see that the result was found again from there (or how far it moved from it).
 		float x, y, z, roll, pitch, yaw;
-		(X0.inverse() * X).getTranslationAndEulerAngles(x, y, z, roll, pitch, yaw);
-		printf("    relative to the initial rotation (%g, %g, %g deg): rpy (deg): %.4f %.4f %.4f\n\n",
-				initialRotation[0], initialRotation[1], initialRotation[2],
-				roll * 180.0f / float(M_PI), pitch * 180.0f / float(M_PI), yaw * 180.0f / float(M_PI));
+		(guess.inverse() * X).getTranslationAndEulerAngles(x, y, z, roll, pitch, yaw);
+		printf("Relative to the guess (--guess):\n"
+				"    xyz (m): %.6f %.6f %.6f\n"
+				"    roll pitch yaw (rad): %.6f %.6f %.6f  (deg: %.4f %.4f %.4f)\n\n",
+				x, y, z, roll, pitch, yaw, roll * 180.0f / float(M_PI), pitch * 180.0f / float(M_PI), yaw * 180.0f / float(M_PI));
 	}
 	printf("The robot base -> camera transform B (e.g., base_link -> camera_link) becomes B * X.\n"
 			"Or insert X after B in TF: base_link -[B]-> camera_link_measured -[X]-> camera_link,\n"
