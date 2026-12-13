@@ -17,7 +17,10 @@ Each node must have an image from a camera and a lidar scan taken at about the s
 
 What helps:
 
-- **Dense scans.** Edges are found where the scan, projected in the image, leaves no holes. An assembled cloud (a few lidar sweeps per node) at full resolution, or with a small voxel (2 cm), works better than a sparse one. If the nodes hold a single sweep each (e.g., a map made with the standalone app, which does not assemble scans), `--assemble` does it here (see [Assembling the scans](#assembling-the-scans)).
+- **Dense scans.** Edges are found where the scan, projected in the image, leaves no holes.
+  - An assembled cloud (a few lidar sweeps per node) at full resolution, or with a small voxel (2 cm), works better than a sparse one.
+  - If the nodes hold a single sweep each (e.g., a map made with the standalone app, which does not assemble scans), `--assemble` does it here (see [Assembling the scans](#assembling-the-scans)).
+  - When mapping with the standalone app, enable `Rtabmap/CreateIntermediateNodes` and `Mem/IntermediateNodeDataKept`: every sweep is then saved in the database (as intermediate nodes), not only the nodes' ones, so `--assemble` gets denser clouds over the same window.
 - **Images and scans taken together.** The tool assumes that the camera's and the lidar's clocks are synchronized: it does not estimate a time offset between them, which would look like a rotation while the robot turns. With `odom_sensor_sync`, the camera's transform stored in each node already compensates the motion between the image's and the scan's stamps. The tool estimates its correction on top of that.
 - **Many nodes from varied viewpoints.** The correction is the one that fits all the nodes; a single view constrains it much less.
 - **Intensity in the scans** (format `XYZI`). It is used when there; see below.
