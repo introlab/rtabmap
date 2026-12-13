@@ -100,7 +100,7 @@ SensorData SensorCapture::takeData(SensorCaptureInfo * info)
 	}
 	else
 	{
-		UDEBUG("Time capturing data = %fs", captureTime);
+		UDEBUG("Time capturing data = %fs (stamp=%f)", captureTime, data.stamp());
 	}
 	if(info)
 	{
