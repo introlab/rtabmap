@@ -63,19 +63,62 @@ This is the approach of Levinson and Thrun (see [Reference](#reference)), with i
 
 With `--assemble <window>`, each node's scan is replaced, before anything else, by the scans of all the nodes taken within the window (in seconds) centered on its time, its own included, moved into its lidar frame with the nodes' odometry poses. Nodes without an image count too, as do the ones skipped for their speed, and intermediate nodes if their data was kept: with `Rtabmap/CreateIntermediateNodes=true` and `Mem/IntermediateNodeDataKept=true`, every sweep is saved in the database, not only the nodes' ones (at `Rtabmap/DetectionRate`). Only the points in front of the camera and in or near its image (a margin of a quarter of the image around it) are kept, then the cloud is voxel filtered (`--assemble_voxel`, 2 cm). The projection keeps the nearest point per cell, so the points of the other nodes hidden behind a surface from this node's camera do not count.
 
-- Poses are odometry's: over a few seconds, they are as consistent with each other as the optimized ones (the results with either were the same on the maps below), intermediate nodes have them, and only the nodes of the same session are assembled.
+- Poses are odometry's: over a few seconds, they are as consistent with each other as the optimized ones (the results with either were the same on the maps tested), intermediate nodes have them, and only the nodes of the same session are assembled.
 - A window longer than the session (e.g., `--assemble 1000`) assembles the whole session in every node. It finds more lidar edges, but the pose errors over the map, and anything that moved, blur them: fewer of them land on image edges. A window of a few seconds is a better default.
 - In the window, the robot's motion over time adds the odometry's error to the lidar edges, as for a cloud assembled when mapping.
 
-For example, on a Velodyne VLP-16 and ZED map of 56 nodes (one every 1.2 s, each already an assembled cloud), the correction found is the same with the scans as stored (pitch -1.24 deg), assembled over 3 s (-1.33 deg) or 6 s (-1.37 deg), or with the whole map (-1.57 deg), each half of the nodes within 0.3 deg of the others. With the whole map, 22% of the depth discontinuities are within 2 pixels of an image edge once corrected, against 40% with the scans as stored.
-
-On the netherdrone bags (Ouster OS1-32 on a turning mast, whose camera transform in TF was already calibrated), with a single deskewed sweep per scan: on its own, a sweep is too sparse for intensity edges and creases, and the result is 0.65 deg off in roll. Assembled over 1 s, it is within 0.15 deg of the calibration, and over 4.3 s (half a turn of the mast, as the demo assembles when mapping) within 0.1 deg. That was with a node every second and the sweeps in between kept as intermediate nodes (56 nodes, 383 intermediate), as with a node per sweep (427 nodes).
-
 ## The result
 
-The tool prints a correction `X` of the camera's mount, in the camera's body frame (x forward, y left, z up): the robot base to camera transform `B` (e.g., `base_link -> camera_link`) becomes `B * X`. It is a multiplication of transforms, not a sum of angles. Its roll is about the camera's viewing axis, its pitch is the camera's tilt and its yaw its pan. It prints it in radians and degrees, and as a quaternion. In TF, `X` can also be inserted after `B`, leaving the other transforms as they are: `base_link -[B]-> camera_link_measured -[X]-> camera_link`.
+For example, on a ZED and Velodyne VLP-16 map of 34 nodes, with `--verbose` (for the sensitivity) and `--camera_tf` (here, an example of the camera's transform as configured):
 
-The tool cannot print `B * X` itself: the camera's transform stored in the nodes can be moved in each by the robot's motion between the image's and the scan's stamps (rtabmap_ros' `odom_sensor_sync`, or the standalone app with an odometry sensor), so it is not `B`. Give it the camera's transform `T` as configured with `--camera_tf`, e.g., the origin of the URDF's joint to `camera_link`, or the camera's local transform in the standalone app's preferences (which has no optical rotation), and it prints `T * X` to paste back, as `x y z roll pitch yaw`, `x y z qx qy qz qw` and a URDF `<origin>`. As `X` is applied after `T`, this is right whatever is before `T` (e.g., other links of the URDF).
+```bash
+$ rtabmap-lidarCameraCalibration --verbose --camera_tf "0.12 0 0.25 0 0 0" map.db
+34 nodes with an image (camera 0 of 1) and a lidar scan, 0 skipped. 7168 lidar points per node on average (0.9 s).
+Solver: simplex
+Pass 1: 1011 lidar edge points (depth 1011, crease 0, intensity 0), score 0.3477 -> 0.3753 (338 score evaluations, 1.1 s + 0.0 s)
+Pass 2: 987 lidar edge points (depth 987, crease 0, intensity 0), score 0.3590 -> 0.3636 (330 score evaluations, 1.1 s + 0.0 s)
+
+Lidar edge points within 2 pixels of an image edge, once corrected: depth 38%, crease 0%, intensity 0%
+
+Consistency, each half of the nodes on its own:
+  even nodes: xyz=(0.000, 0.000, 0.000) m  rpy=(0.38, -0.05, -0.74) deg
+  odd nodes:  xyz=(0.000, 0.000, 0.000) m  rpy=(0.95, -0.70, -0.91) deg
+
+Sensitivity (score drop with the result off by 1 deg or 2 cm; little: not observable):
+  roll 3.6%  pitch 6.0%  yaw 7.3%  |  x 1.6%  y 6.1%  z 2.9%
+
+Correction of the camera's mount X, in the camera's body frame (x forward, y left, z up):
+    xyz (m): 0.000000 0.000000 0.000000
+    roll pitch yaw (rad): 0.027249 -0.003560 -0.018708  (deg: 1.5612 -0.2039 -1.0719)
+    quaternion (x y z w): 0.013607 -0.001907 -0.009329 0.999862
+
+The robot base -> camera transform B (e.g., base_link -> camera_link) becomes B * X.
+Or insert X after B in TF: base_link -[B]-> camera_link_measured -[X]-> camera_link,
+the rest unchanged.
+
+To reprocess the database with the corrected camera transforms:
+    rtabmap-reprocess -cam_tf_correction "0.000000 0.000000 0.000000 0.027249 -0.003560 -0.018708" "map.db" "map_calibrated.db"
+
+The camera's transform T given (--camera_tf) corrected, T * X:
+    x y z roll pitch yaw:  0.120000 0.000000 0.250000 0.027249 -0.003560 -0.018708
+    x y z qx qy qz qw:     0.120000 0.000000 0.250000 0.013607 -0.001907 -0.009329 0.999862
+    URDF:                  <origin xyz="0.120000 0.000000 0.250000" rpy="0.027249 -0.003560 -0.018708"/>
+
+Time:
+  ...
+```
+
+From top to bottom:
+
+- **Passes.** The lidar edge points are selected with the camera's transform from the database, the solver finds the correction, then the edge points are selected again with that correction (some edges are hidden or seen differently once moved) and the solver refines it. The score is the weighted mean of the image edge score where the lidar edge points project (1: all on image edges), before and after each pass. Here, all the edge points are depth discontinuities (`crease 0, intensity 0`).
+- **Edge points on image edges, the two halves of the nodes and the sensitivity**: see [Checking it](#checking-it).
+- **The correction `X`**, see below. Here, it is mostly in roll (1.6 deg) and yaw (-1.1 deg).
+- **The `rtabmap-reprocess` command** to apply it to the database: see [Reprocessing the database with the calibration](#reprocessing-the-database-with-the-calibration).
+- **`T * X`**, with `--camera_tf`: the corrected transform to paste back in the configuration, see below.
+
+The correction `X` is of the camera's mount, in the camera's body frame (x forward, y left, z up): the robot base to camera transform `B` (e.g., `base_link -> camera_link`) becomes `B * X`. It is a multiplication of transforms, not a sum of angles. Its roll is about the camera's viewing axis, its pitch is the camera's tilt and its yaw its pan. It prints it in radians and degrees, and as a quaternion. In TF, `X` can also be inserted after `B`, leaving the other transforms as they are: `base_link -[B]-> camera_link_measured -[X]-> camera_link`.
+
+The tool cannot print `B * X` itself: with rtabmap_ros' `odom_sensor_sync` (or the standalone app with an odometry sensor), the camera transform stored in each node includes the robot's motion between the image and the scan, so it isn't `B`. Give the camera's transform `T` as configured with `--camera_tf` (the origin of the URDF joint to `camera_link`, or the camera's local transform in the standalone app's preferences, without optical rotation) to get `T * X` to paste back. It is correct whatever comes before `T` in the URDF.
 
 For a stereo camera, `X` is about its left lens, whose transform is the stereo camera's local transform in RTAB-Map (and in the standalone app's preferences). A URDF often has instead the stereo camera's frame between its lenses (`camera_link`), with the lenses' frames under it, half the baseline to each side: the tool also prints `X` about that frame, and with `--camera_tf`, the corrected transform for either case. They differ only by the motion of the lens about the center, `L * X * L^-1` with `L` the half baseline: about 2 mm for a 1.7 deg correction and a 12 cm baseline.
 
