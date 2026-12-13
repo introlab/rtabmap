@@ -20,6 +20,7 @@ var classrtabmap_1_1Optimizer =
     [ "gravitySigma", "classrtabmap_1_1Optimizer.html#aceb68e0f692b81c4a978e46f804515d7", null ],
     [ "parseParameters", "classrtabmap_1_1Optimizer.html#a0a942bd7902c8d2f9444b8eba6a648a3", null ],
     [ "optimizeIncremental", "classrtabmap_1_1Optimizer.html#a278f42e0d250085ac6fe9ed425627acf", null ],
+    [ "computeInitialGuessPerSession", "classrtabmap_1_1Optimizer.html#a6babf2b84deaa92f6ca5800eec209921", null ],
     [ "optimize", "classrtabmap_1_1Optimizer.html#a7e3aff943e77603493a358ff522fa2dc", null ],
     [ "optimize", "classrtabmap_1_1Optimizer.html#af59c8340394268f9a1eb76fd5709f2c3", null ],
     [ "optimizeBA", "classrtabmap_1_1Optimizer.html#a1122f017f10105f7e6c14039d41709e5", null ],

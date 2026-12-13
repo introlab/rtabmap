@@ -1,11 +1,13 @@
 <map id="utilite/include/rtabmap/utilite/UThreadNode.h" name="utilite/include/rtabmap/utilite/UThreadNode.h">
-<area shape="rect" id="Node000001" title="Backward&#45;compatible alias header for UThread." alt="" coords="102,5,273,45"/>
-<area shape="rect" id="Node000002" href="$UThread_8h_source.html" title=" " alt="" coords="92,93,283,119"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="190,46,190,79,185,79,185,46"/>
+<area shape="rect" id="Node000001" title="Backward&#45;compatible alias header for UThread." alt="" coords="205,5,375,45"/>
+<area shape="rect" id="Node000002" href="$UThread_8h_source.html" title=" " alt="" coords="195,93,385,119"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="293,46,293,79,287,79,287,46"/>
 <area shape="rect" id="Node000003" title=" " alt="" coords="5,167,167,207"/>
-<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="174,121,123,160,120,156,171,117"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="261,121,149,164,147,159,259,116"/>
 <area shape="rect" id="Node000004" href="$UThreadC_8h_source.html" title=" " alt="" coords="191,174,389,199"/>
-<area shape="poly" id="edge3_Node000002_Node000004" title=" " alt="" coords="204,117,265,163,262,167,201,121"/>
+<area shape="poly" id="edge3_Node000002_Node000004" title=" " alt="" coords="293,119,293,160,287,160,287,119"/>
+<area shape="rect" id="Node000011" title=" " alt="" coords="413,174,479,199"/>
+<area shape="poly" id="edge14_Node000002_Node000011" title=" " alt="" coords="314,116,412,166,410,170,311,121"/>
 <area shape="rect" id="Node000005" title=" " alt="" coords="381,416,449,441"/>
 <area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="283,201,262,233,241,276,234,300,231,323,234,346,244,366,259,375,291,387,369,412,367,417,289,392,257,380,240,370,229,347,226,323,229,298,236,274,257,230,279,198"/>
 <area shape="rect" id="Node000006" href="$Posix_2UThreadC_8h_source.html" title=" " alt="" coords="397,255,556,295"/>
