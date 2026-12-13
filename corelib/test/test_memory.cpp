@@ -13,6 +13,7 @@
 #include <rtabmap/core/SensorData.h>
 #include <rtabmap/core/StereoCameraModel.h>
 #include <rtabmap/core/Signature.h>
+#include <rtabmap/core/Statistics.h>
 #include <rtabmap/core/Transform.h>
 #include <rtabmap/core/VWDictionary.h>
 #include <rtabmap/core/VisualWord.h>
@@ -1188,6 +1189,116 @@ TEST(MemoryTest, DeleteLocationAlreadySavedNodeIsWrittenBackUnlinked)
 	EXPECT_EQ(memory.getAllSignatureIds().count(B), 0u);
 
 	memory.close(false);
+	UFile::erase(dbPath.c_str());
+}
+
+TEST(MemoryTest, AddLinkToNodeInTrashIsNotOverwrittenWhenTrashIsSaved)
+{
+	// A node transferred to LTM stays in the database trash until the trash is
+	// emptied (asynchronously). If its links were modified, saving it rewrites
+	// all its links in the database: a link added directly in the database to
+	// that node in the meantime (addLink() with a node in LTM) must not be lost.
+	const std::string dbPath = uniqueDbPath();
+	const cv::Mat image(8, 8, CV_8UC1, cv::Scalar(128));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	std::vector<int> ids;
+	{
+		Memory memory(defaultMemoryParams(1));
+		ASSERT_TRUE(memory.init(dbPath, true));
+		for(int i = 0; i < 4; ++i)
+		{
+			SensorData data(image);
+			ASSERT_TRUE(memory.update(data, Transform(float(i), 0.0f, 0.0f, 0, 0, 0), covariance));
+		}
+		const std::set<int> idsSet = memory.getAllSignatureIds();
+		ids.assign(idsSet.begin(), idsSet.end());
+		ASSERT_EQ(ids.size(), 4u);
+		memory.close(true);
+	}
+
+	// Reopen: the saved nodes are loaded in WM
+	Memory memory(defaultMemoryParams(1));
+	ASSERT_TRUE(memory.init(dbPath, false));
+	for(int id : ids)
+	{
+		ASSERT_TRUE(memory.isInWM(id)) << id;
+	}
+	// Modify the links of the first node, then transfer it to LTM (trash not emptied)
+	ASSERT_TRUE(memory.addLink(Link(ids[0], ids[2], Link::kUserClosure, Transform(2.0f, 0.0f, 0.0f, 0, 0, 0), covariance.inv())));
+	std::list<int> transferred = memory.forget(std::set<int>(ids.begin()+1, ids.end()));
+	ASSERT_EQ(transferred, std::list<int>(1, ids[0]));
+	ASSERT_TRUE(memory.isInLTM(ids[0]));
+
+	// Link between a node in WM and the node in LTM
+	ASSERT_TRUE(memory.addLink(Link(ids[3], ids[0], Link::kUserClosure, Transform(-3.0f, 0.0f, 0.0f, 0, 0, 0), covariance.inv()), true));
+	EXPECT_TRUE(uContains(memory.getLinks(ids[0], true), ids[3]));
+	memory.close(true);
+
+	DBDriver * driver = DBDriver::create();
+	ASSERT_TRUE(driver->openConnection(dbPath, false));
+	std::multimap<int, Link> links;
+	driver->loadLinks(ids[0], links);
+	EXPECT_TRUE(uContains(links, ids[2])); // modified link saved with the node
+	EXPECT_TRUE(uContains(links, ids[3])) << "link added while the node was in the trash was lost";
+	links.clear();
+	driver->loadLinks(ids[3], links);
+	EXPECT_TRUE(uContains(links, ids[0]));
+	driver->closeConnection(false);
+	delete driver;
+	UFile::erase(dbPath.c_str());
+}
+
+TEST(MemoryTest, AddLinkToNodeInLtmIsSavedInLocalizationMode)
+{
+	// In localization mode, a link between a node of the map in WM and one in
+	// LTM is saved in both directions: directly in the database for the node in
+	// LTM, and at close for the node in WM. Virtual links (temporary) are refused.
+	const std::string dbPath = uniqueDbPath();
+	const cv::Mat image(8, 8, CV_8UC1, cv::Scalar(128));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	std::vector<int> ids;
+	{
+		Memory memory(defaultMemoryParams(1));
+		ASSERT_TRUE(memory.init(dbPath, true));
+		for(int i = 0; i < 4; ++i)
+		{
+			SensorData data(image);
+			ASSERT_TRUE(memory.update(data, Transform(float(i), 0.0f, 0.0f, 0, 0, 0), covariance));
+		}
+		const std::set<int> idsSet = memory.getAllSignatureIds();
+		ids.assign(idsSet.begin(), idsSet.end());
+		ASSERT_EQ(ids.size(), 4u);
+		memory.close(true);
+	}
+
+	ParametersMap params = defaultMemoryParams(1);
+	params[Parameters::kMemIncrementalMemory()] = "false";
+	Memory memory(params);
+	ASSERT_TRUE(memory.init(dbPath, false));
+	ASSERT_FALSE(memory.isIncremental());
+	ASSERT_FALSE(memory.isReadOnly());
+	std::list<int> transferred = memory.forget(std::set<int>(ids.begin()+1, ids.end()));
+	ASSERT_EQ(transferred, std::list<int>(1, ids[0]));
+	ASSERT_TRUE(memory.isInLTM(ids[0]));
+	ASSERT_TRUE(memory.getSignature(ids[3]) != 0);
+
+	EXPECT_FALSE(memory.addLink(Link(ids[3], ids[0], Link::kVirtualClosure, Transform(-3.0f, 0.0f, 0.0f, 0, 0, 0), covariance.inv()), true));
+	ASSERT_TRUE(memory.addLink(Link(ids[3], ids[0], Link::kUserClosure, Transform(-3.0f, 0.0f, 0.0f, 0, 0, 0), covariance.inv()), true));
+	memory.close(true);
+
+	DBDriver * driver = DBDriver::create();
+	ASSERT_TRUE(driver->openConnection(dbPath, false));
+	std::multimap<int, Link> links;
+	driver->loadLinks(ids[0], links);
+	ASSERT_TRUE(uContains(links, ids[3]));
+	EXPECT_EQ(Link::kUserClosure, links.find(ids[3])->second.type());
+	links.clear();
+	driver->loadLinks(ids[3], links);
+	ASSERT_TRUE(uContains(links, ids[0])) << "link of the node in WM not saved";
+	EXPECT_EQ(Link::kUserClosure, links.find(ids[0])->second.type());
+	EXPECT_EQ(1u, links.count(ids[0]));
+	driver->closeConnection(false);
+	delete driver;
 	UFile::erase(dbPath.c_str());
 }
 
@@ -3229,6 +3340,420 @@ TEST(MemoryTest, CreateSignaturePostDecimatesImageWhenPostDecimationGreaterThanO
 	EXPECT_EQ(s->sensorData().cameraModels()[0].imageHeight(), 8);
 }
 
+// Mem/ImagePostDecimation on an intermediate node (SensorData id < 0) whose data is
+// saved (Mem/IntermediateNodeDataKept=true): its images must be decimated like
+// those of any other node, instead of being saved at full resolution.
+TEST(MemoryTest, CreateSignaturePostDecimatesIntermediateNodeWhenItsDataIsKept)
+{
+	for(int kept = 0; kept <= 1; ++kept)
+	{
+		SCOPED_TRACE(std::string(Parameters::kMemIntermediateNodeDataKept()) +
+				"=" + (kept ? "true" : "false"));
+		ParametersMap params = defaultMemoryParams();
+		params[Parameters::kMemBinDataKept()] = "true";
+		params[Parameters::kMemIntermediateNodeDataKept()] = kept ? "true" : "false";
+		params[Parameters::kMemImagePostDecimation()] = "2";
+		params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+		Memory memory(params);
+
+		const cv::Mat image(16, 16, CV_8UC1, cv::Scalar(64));
+		const cv::Mat depth(16, 16, CV_16UC1, cv::Scalar(1000));
+		const cv::Mat confidence(16, 16, CV_8UC1, cv::Scalar(100));
+		const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+		const CameraModel model(10.0, 10.0, 8.0, 8.0,
+				CameraModel::opticalRotation(), 0.0, cv::Size(16, 16));
+
+		// The first node cannot be an intermediate node.
+		SensorData first;
+		first.setRGBDImage(image, depth, confidence, std::vector<CameraModel>{model});
+		ASSERT_TRUE(memory.update(first, Transform(0, 0, 0, 0, 0, 0), covariance));
+
+		SensorData data;
+		data.setRGBDImage(image, depth, confidence, std::vector<CameraModel>{model});
+		data.setId(-1); // intermediate node
+		ASSERT_TRUE(memory.update(data, Transform(1, 0, 0, 0, 0, 0), covariance));
+		const Signature * s = memory.getSignature(memory.getLastSignatureId());
+		ASSERT_NE(s, nullptr);
+		ASSERT_EQ(s->getWeight(), -1);
+
+		if(kept)
+		{
+			EXPECT_EQ(s->sensorData().imageRaw().size(), cv::Size(8, 8));
+			EXPECT_EQ(s->sensorData().depthRaw().size(), cv::Size(8, 8));
+			EXPECT_EQ(s->sensorData().depthConfidenceRaw().size(), cv::Size(8, 8));
+			ASSERT_EQ(s->sensorData().cameraModels().size(), 1u);
+			EXPECT_EQ(s->sensorData().cameraModels()[0].imageSize(), cv::Size(8, 8));
+			EXPECT_EQ(uncompressImage(s->sensorData().imageCompressed()).size(), cv::Size(8, 8));
+			EXPECT_EQ(uncompressImage(s->sensorData().depthOrRightCompressed()).size(), cv::Size(8, 8));
+		}
+		else
+		{
+			// Nothing is saved, no need to decimate.
+			EXPECT_TRUE(s->sensorData().imageCompressed().empty());
+			EXPECT_TRUE(s->sensorData().depthOrRightCompressed().empty());
+		}
+	}
+}
+
+// Same as above, but the intermediate node comes with compressed images only:
+// they have to be uncompressed to be decimated.
+TEST(MemoryTest, CreateSignaturePostDecimatesCompressedIntermediateNodeWhenItsDataIsKept)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemIntermediateNodeDataKept()] = "true";
+	params[Parameters::kMemImagePostDecimation()] = "2";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(16, 16, CV_8UC1, cv::Scalar(64));
+	const cv::Mat depth(16, 16, CV_16UC1, cv::Scalar(1000));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(10.0, 10.0, 8.0, 8.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(16, 16));
+
+	ASSERT_TRUE(memory.update(SensorData(image, depth, model), Transform(0, 0, 0, 0, 0, 0), covariance));
+
+	SensorData data(compressImage2(image, ".png"), compressImage2(depth, ".png"), model, -1);
+	ASSERT_TRUE(data.imageRaw().empty());
+	ASSERT_FALSE(data.imageCompressed().empty());
+	ASSERT_TRUE(memory.update(data, Transform(1, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	ASSERT_EQ(s->getWeight(), -1);
+
+	EXPECT_EQ(uncompressImage(s->sensorData().imageCompressed()).size(), cv::Size(8, 8));
+	EXPECT_EQ(uncompressImage(s->sensorData().depthOrRightCompressed()).size(), cv::Size(8, 8));
+	ASSERT_EQ(s->sensorData().cameraModels().size(), 1u);
+	EXPECT_EQ(s->sensorData().cameraModels()[0].imageSize(), cv::Size(8, 8));
+}
+
+// Compressed images are uncompressed to be post-decimated even when no features are
+// extracted from them (Kp/MaxFeatures=-1): otherwise the full-size compressed images
+// were saved as they were, with calibrations scaled by the decimation.
+TEST(MemoryTest, CreateSignaturePostDecimatesCompressedImagesWithoutFeatureExtraction)
+{
+	ParametersMap params = defaultMemoryParams();
+	ASSERT_EQ(params.at(Parameters::kKpMaxFeatures()), "-1");
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemImagePostDecimation()] = "2";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(16, 16, CV_8UC1, cv::Scalar(64));
+	const cv::Mat depth(16, 16, CV_16UC1, cv::Scalar(1000));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(10.0, 10.0, 8.0, 8.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(16, 16));
+
+	SensorData data(compressImage2(image, ".png"), compressImage2(depth, ".png"), model);
+	ASSERT_TRUE(data.imageRaw().empty());
+	ASSERT_TRUE(memory.update(data, Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+
+	ASSERT_EQ(s->sensorData().cameraModels().size(), 1u);
+	EXPECT_EQ(s->sensorData().cameraModels()[0].imageSize(), cv::Size(8, 8));
+	EXPECT_EQ(uncompressImage(s->sensorData().imageCompressed()).size(), cv::Size(8, 8));
+	EXPECT_EQ(uncompressImage(s->sensorData().depthOrRightCompressed()).size(), cv::Size(8, 8));
+}
+
+// A compressed depth confidence has to be uncompressed with the images to be decimated
+// with the depth, or the original full-size confidence would be saved next to the
+// decimated depth (for an intermediate node as for any other node).
+TEST(MemoryTest, CreateSignaturePostDecimatesCompressedDepthConfidence)
+{
+	for(int intermediate = 0; intermediate <= 1; ++intermediate)
+	{
+		SCOPED_TRACE(intermediate ? "intermediate node" : "regular node");
+		ParametersMap params = defaultMemoryParams();
+		params[Parameters::kKpMaxFeatures()] = "100"; // regular nodes uncompress images for feature extraction
+		params[Parameters::kMemBinDataKept()] = "true";
+		params[Parameters::kMemIntermediateNodeDataKept()] = "true";
+		params[Parameters::kMemImagePostDecimation()] = "2";
+		params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+		Memory memory(params);
+
+		const cv::Mat image(16, 16, CV_8UC1, cv::Scalar(64));
+		const cv::Mat depth(16, 16, CV_16UC1, cv::Scalar(1000));
+		const cv::Mat confidence(16, 16, CV_8UC1, cv::Scalar(100));
+		const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+		const CameraModel model(10.0, 10.0, 8.0, 8.0,
+				CameraModel::opticalRotation(), 0.0, cv::Size(16, 16));
+
+		// The first node cannot be an intermediate node.
+		ASSERT_TRUE(memory.update(SensorData(image, depth, model), Transform(0, 0, 0, 0, 0, 0), covariance));
+
+		SensorData data(compressImage2(image, ".png"), compressImage2(depth, ".png"),
+				compressData2(confidence), model, intermediate ? -1 : 0);
+		ASSERT_TRUE(data.depthConfidenceRaw().empty());
+		ASSERT_FALSE(data.depthConfidenceCompressed().empty());
+		ASSERT_TRUE(memory.update(data, Transform(1, 0, 0, 0, 0, 0), covariance));
+		const Signature * s = memory.getSignature(memory.getLastSignatureId());
+		ASSERT_NE(s, nullptr);
+		ASSERT_EQ(s->getWeight(), intermediate ? -1 : 0);
+
+		EXPECT_EQ(uncompressImage(s->sensorData().depthOrRightCompressed()).size(), cv::Size(8, 8));
+		EXPECT_EQ(uncompressData(s->sensorData().depthConfidenceCompressed()).size(), cv::Size(8, 8));
+	}
+}
+
+// A RealSense D435 at its defaults (1280x720 color, 848x480 depth) post-decimated by 4:
+// the depth reaches the 180 rows of the decimated RGB only decimated by 3, which doesn't
+// divide it. The factor itself does, so it is used for the depth instead of refusing.
+TEST(MemoryTest, CreateSignaturePostDecimatesTheDepthByTheFactorWhenItDividesIt)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemImagePreDecimation()] = "1";
+	params[Parameters::kMemImagePostDecimation()] = "4";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(720, 1280, CV_8UC1, cv::Scalar(64));
+	const cv::Mat depth(480, 848, CV_16UC1, cv::Scalar(1000));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(900.0, 900.0, 640.0, 360.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(1280, 720));
+
+	ASSERT_TRUE(memory.update(SensorData(image, depth, model), Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	EXPECT_EQ(s->sensorData().imageRaw().size(), cv::Size(320, 180));
+	EXPECT_EQ(s->sensorData().depthRaw().size(), cv::Size(212, 120));
+	ASSERT_EQ(s->sensorData().cameraModels().size(), 1u);
+	EXPECT_DOUBLE_EQ(s->sensorData().cameraModels()[0].fx(), 225.0);
+	EXPECT_EQ(s->sensorData().cameraModels()[0].imageSize(), cv::Size(320, 180));
+}
+
+// Same for Mem/ImagePreDecimation (the pre-decimated data being saved when
+// Mem/ImagePostDecimation is the same).
+TEST(MemoryTest, CreateSignaturePreDecimatesTheDepthByTheFactorWhenItDividesIt)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kKpMaxFeatures()] = "100"; // pre-decimation is done for feature extraction
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemImagePreDecimation()] = "4";
+	params[Parameters::kMemImagePostDecimation()] = "4";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(720, 1280, CV_8UC1, cv::Scalar(64));
+	const cv::Mat depth(480, 848, CV_16UC1, cv::Scalar(1000));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(900.0, 900.0, 640.0, 360.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(1280, 720));
+
+	ASSERT_TRUE(memory.update(SensorData(image, depth, model), Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	EXPECT_EQ(s->sensorData().imageRaw().size(), cv::Size(320, 180));
+	EXPECT_EQ(s->sensorData().depthRaw().size(), cv::Size(212, 120));
+	ASSERT_EQ(s->sensorData().cameraModels().size(), 1u);
+	EXPECT_DOUBLE_EQ(s->sensorData().cameraModels()[0].fx(), 225.0);
+}
+
+// Keypoints provided by odometry to an intermediate node whose data is kept are
+// rescaled to the post-decimated image, like those of other nodes.
+TEST(MemoryTest, CreateSignatureRescalesIntermediateNodeWordsToPostDecimatedImage)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemIntermediateNodeDataKept()] = "true";
+	params[Parameters::kMemUseOdomFeatures()] = "true";
+	params[Parameters::kMemImagePostDecimation()] = "2";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(16, 16, CV_8UC1, cv::Scalar(64));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(10.0, 10.0, 8.0, 8.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(16, 16));
+
+	SensorData first;
+	first.setRGBDImage(image, cv::Mat(), std::vector<CameraModel>{model});
+	ASSERT_TRUE(memory.update(first, Transform(0, 0, 0, 0, 0, 0), covariance));
+
+	SensorData data;
+	data.setRGBDImage(image, cv::Mat(), std::vector<CameraModel>{model});
+	data.setId(-1); // intermediate node
+	cv::KeyPoint kpt(12.0f, 6.0f, 4.0f);
+	kpt.octave = 1;
+	data.setFeatures(std::vector<cv::KeyPoint>(1, kpt),
+			std::vector<cv::Point3f>(1, cv::Point3f(0.0f, 0.0f, 1.0f)),
+			cv::Mat::ones(1, 32, CV_8UC1));
+	ASSERT_TRUE(memory.update(data, Transform(1, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	ASSERT_EQ(s->getWeight(), -1);
+	ASSERT_EQ(s->sensorData().imageRaw().size(), cv::Size(8, 8));
+	ASSERT_EQ(s->getWordsKpts().size(), 1u);
+	EXPECT_FLOAT_EQ(s->getWordsKpts()[0].pt.x, 6.0f);
+	EXPECT_FLOAT_EQ(s->getWordsKpts()[0].pt.y, 3.0f);
+	EXPECT_FLOAT_EQ(s->getWordsKpts()[0].size, 2.0f);
+	EXPECT_EQ(s->getWordsKpts()[0].octave, 0);
+}
+
+// Post-decimation of a depth image as big as the RGB image: the depth is
+// decimated by the same factor so that it is never bigger than the RGB image,
+// even when Mem/ImagePreDecimation is different.
+TEST(MemoryTest, CreateSignaturePostDecimatesDepthToRgbSize)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemImagePreDecimation()] = "1";
+	params[Parameters::kMemImagePostDecimation()] = "2";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(16, 16, CV_8UC1, cv::Scalar(64));
+	const cv::Mat depth(16, 16, CV_16UC1, cv::Scalar(1000));
+	const cv::Mat confidence(16, 16, CV_8UC1, cv::Scalar(100));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(10.0, 10.0, 8.0, 8.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(16, 16));
+
+	SensorData data;
+	data.setRGBDImage(image, depth, confidence, std::vector<CameraModel>{model});
+	ASSERT_TRUE(memory.update(data, Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	EXPECT_EQ(s->sensorData().imageRaw().size(), cv::Size(8, 8));
+	EXPECT_EQ(s->sensorData().depthRaw().size(), cv::Size(8, 8));
+	EXPECT_EQ(s->sensorData().depthConfidenceRaw().size(), cv::Size(8, 8));
+}
+
+// A Mem/ImagePostDecimation that doesn't divide the RGB image is not applied: the resized
+// RGB would be rounded (3x3 from 8x8 by 3), out of step with the depth (decimated exactly
+// by 4 to the 2 rows of 8/3) and with the calibration (scaled by exactly 1/3).
+TEST(MemoryTest, CreateSignatureDoesNotPostDecimateImagesNotDividedExactly)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemImagePreDecimation()] = "1";
+	params[Parameters::kMemImagePostDecimation()] = "3";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(8, 8, CV_8UC1, cv::Scalar(64));
+	const cv::Mat depth(8, 8, CV_16UC1, cv::Scalar(1000));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(10.0, 10.0, 4.0, 4.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(8, 8));
+
+	SensorData data(image, depth, model);
+	ASSERT_TRUE(memory.update(data, Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	EXPECT_EQ(s->sensorData().imageRaw().size(), cv::Size(8, 8));
+	EXPECT_EQ(s->sensorData().depthRaw().size(), cv::Size(8, 8));
+	ASSERT_EQ(s->sensorData().cameraModels().size(), 1u);
+	EXPECT_DOUBLE_EQ(s->sensorData().cameraModels()[0].fx(), 10.0);
+}
+
+// Same when the depth decimation wouldn't be exact: 30 rows by 3 is 10, which the depth
+// reaches decimated by 3, not dividing its 32 columns (util2d::decimate() asserts).
+TEST(MemoryTest, CreateSignatureDoesNotPostDecimateWhenTheDepthDecimationIsNotExact)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemImagePreDecimation()] = "1";
+	params[Parameters::kMemImagePostDecimation()] = "3";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(30, 32, CV_8UC1, cv::Scalar(64));
+	const cv::Mat depth(30, 32, CV_16UC1, cv::Scalar(1000));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(10.0, 10.0, 16.0, 15.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(32, 30));
+
+	SensorData data(image, depth, model);
+	ASSERT_TRUE(memory.update(data, Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	EXPECT_EQ(s->sensorData().imageRaw().size(), cv::Size(32, 30));
+	EXPECT_EQ(s->sensorData().depthRaw().size(), cv::Size(32, 30));
+}
+
+// A frame without images, only a calibration (e.g., features from odometry), with a camera
+// smaller than Mem/ImagePostDecimation: no depth decimation can be computed (0 rows), which
+// is not exact either, rather than decimating the empty depth by 0 (decimate() asserts).
+TEST(MemoryTest, CreateSignatureDoesNotPostDecimateACalibrationSmallerThanTheDecimation)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemImagePreDecimation()] = "1";
+	params[Parameters::kMemImagePostDecimation()] = "3";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(10.0, 10.0, 1.0, 1.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(2, 2));
+
+	SensorData data;
+	data.setRGBDImage(cv::Mat(), cv::Mat(), std::vector<CameraModel>{model});
+	ASSERT_EQ(data.cameraModels().size(), 1u);
+	ASSERT_TRUE(memory.update(data, Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	ASSERT_EQ(s->sensorData().cameraModels().size(), 1u);
+	EXPECT_DOUBLE_EQ(s->sensorData().cameraModels()[0].fx(), 10.0);
+}
+
+// Same for Mem/ImagePreDecimation: features are extracted without decimation instead.
+TEST(MemoryTest, CreateSignatureDoesNotPreDecimateWhenTheDecimationIsNotExact)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kKpMaxFeatures()] = "100"; // pre-decimation is done for feature extraction
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemImagePreDecimation()] = "3";
+	params[Parameters::kMemImagePostDecimation()] = "1";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(30, 32, CV_8UC1, cv::Scalar(64));
+	const cv::Mat depth(30, 32, CV_16UC1, cv::Scalar(1000));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(10.0, 10.0, 16.0, 15.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(32, 30));
+
+	SensorData data(image, depth, model);
+	ASSERT_TRUE(memory.update(data, Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	EXPECT_EQ(s->sensorData().imageRaw().size(), cv::Size(32, 30));
+}
+
+// Same with a camera smaller than Mem/ImagePreDecimation: no depth decimation can be
+// computed (0 rows), which is not exact either, rather than dividing by 0.
+TEST(MemoryTest, CreateSignatureDoesNotPreDecimateACalibrationSmallerThanTheDecimation)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kKpMaxFeatures()] = "100"; // pre-decimation is done for feature extraction
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemImagePreDecimation()] = "3";
+	params[Parameters::kMemImagePostDecimation()] = "1";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const cv::Mat image(2, 2, CV_8UC1, cv::Scalar(64));
+	const cv::Mat depth(2, 2, CV_16UC1, cv::Scalar(1000));
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const CameraModel model(10.0, 10.0, 1.0, 1.0,
+			CameraModel::opticalRotation(), 0.0, cv::Size(2, 2));
+
+	SensorData data(image, depth, model);
+	ASSERT_TRUE(memory.update(data, Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	EXPECT_EQ(s->sensorData().imageRaw().size(), cv::Size(2, 2));
+	EXPECT_EQ(s->sensorData().depthRaw().size(), cv::Size(2, 2));
+	ASSERT_EQ(s->sensorData().cameraModels().size(), 1u);
+	EXPECT_DOUBLE_EQ(s->sensorData().cameraModels()[0].fx(), 10.0);
+}
+
 // Exhaustive checks of the rotation logic itself (all four roll cases, marker
 // positions, dimension swaps) live in test_util2d (RotateImagesUpsideUpIfNecessary*).
 // Here we just verify that Memory actually invokes util2d::rotateImagesUpsideUpIfNecessary
@@ -3272,6 +3797,43 @@ TEST(MemoryTest, CreateSignatureRotatesImageUpsideUpWhenEnabled)
 	EXPECT_EQ(s->sensorData().cameraModels()[0].imageWidth(),  8);
 	EXPECT_EQ(s->sensorData().cameraModels()[0].imageHeight(), 16);
 	EXPECT_EQ(rotated.at<uint8_t>(3, 5), kMarker);
+}
+
+// The depth confidence is rotated with the depth (same 90 deg case as above), instead
+// of being dropped with the images it no longer matches.
+TEST(MemoryTest, CreateSignatureRotatesDepthConfidenceUpsideUpWithTheDepth)
+{
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kMemBinDataKept()] = "true";
+	params[Parameters::kMemRotateImagesUpsideUp()] = "true";
+	params[Parameters::kRtabmapImagesAlreadyRectified()] = "true"; // skip rectification
+	Memory memory(params);
+
+	const uint8_t kMarker = 99;
+	cv::Mat image(8, 16, CV_8UC1, cv::Scalar(64));
+	cv::Mat depth(8, 16, CV_16UC1, cv::Scalar(1000));
+	cv::Mat confidence(8, 16, CV_8UC1, cv::Scalar(50));
+	depth.at<uint16_t>(2, 3) = 2000;
+	confidence.at<uint8_t>(2, 3) = kMarker;
+
+	const Transform rolled(0.0f, 0.0f, 0.0f, (float)M_PI / 2.0f, 0.0f, 0.0f);
+	const CameraModel model(10.0, 10.0, 8.0, 4.0,
+			rolled * CameraModel::opticalRotation(), 0.0, cv::Size(16, 8));
+
+	SensorData data;
+	data.setRGBDImage(image, depth, confidence, std::vector<CameraModel>{model});
+	data.setId(0);
+
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	ASSERT_TRUE(memory.update(data, Transform(0, 0, 0, 0, 0, 0), covariance));
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+
+	ASSERT_EQ(s->sensorData().depthRaw().size(), cv::Size(8, 16));
+	EXPECT_EQ(s->sensorData().depthRaw().at<uint16_t>(3, 5), 2000);
+	ASSERT_EQ(s->sensorData().depthConfidenceRaw().size(), cv::Size(8, 16));
+	EXPECT_EQ(s->sensorData().depthConfidenceRaw().at<uint8_t>(3, 5), kMarker);
+	EXPECT_EQ(uncompressData(s->sensorData().depthConfidenceCompressed()).size(), cv::Size(8, 16));
 }
 
 TEST_F(MemoryFixture, CreateSignatureStoresPoseOnSignature)
@@ -4559,6 +5121,59 @@ TEST(MemoryTest, CleanupLocalGridsFiltersObstaclesAgainstMap)
 	UFile::erase(dbPath.c_str());
 }
 
+// cleanupLocalGrids() with filterScans: the points of an organized scan (rings
+// x columns) are addressed by index, so the ones on the obstacle cells of the
+// map are kept, row by row, and the scan stored back is dense.
+TEST(MemoryTest, CleanupLocalGridsFiltersAnOrganizedScan)
+{
+	const std::string dbPath = uniqueDbPath();
+	ParametersMap params = defaultMemoryParams();
+	params[Parameters::kMemBinDataKept()] = "true";
+	{
+		Memory memory(params);
+		ASSERT_TRUE(memory.init(dbPath, true));
+
+		// 2 rings x 4 columns, points at x = column (m), y = ring * 0.5 (m)
+		cv::Mat points(2, 4, CV_32FC3);
+		for(int v=0; v<2; ++v)
+		{
+			for(int u=0; u<4; ++u)
+			{
+				float * p = points.ptr<float>(v, u);
+				p[0] = float(u); p[1] = 0.5f*float(v); p[2] = 0.0f;
+			}
+		}
+		cv::Mat image(8, 8, CV_8UC1, cv::Scalar(128));
+		SensorData data(image);
+		data.setLaserScan(LaserScan(points, 0, 10.0f, LaserScan::kXYZ));
+		data.setId(0);
+		ASSERT_TRUE(memory.update(data, Transform::getIdentity(), cv::Mat::eye(6, 6, CV_64FC1) * 0.01));
+		const int id = memory.getLastSignatureId();
+
+		// 4x4 map of 1 m cells from (-1,-1): a point lands on cell (x+1, y+1).
+		// Obstacles where the points (0, 0) of ring 0 and (2, 0.5) of ring 1 fall.
+		cv::Mat map(4, 4, CV_8UC1, cv::Scalar(0));
+		map.at<unsigned char>(1, 1) = 100; // row y=1, col x=1: point (0, 0)
+		map.at<unsigned char>(2, 3) = 100; // row y=2, col x=3: point (2, 0.5)
+		std::map<int, Transform> poses{{id, Transform::getIdentity()}};
+		EXPECT_EQ(memory.cleanupLocalGrids(poses, map, -1.0f, -1.0f, 1.0f, /*cropRadius=*/0, /*filterScans=*/true), 1);
+
+		const Signature * s = memory.getSignature(id);
+		ASSERT_NE(s, nullptr);
+		const LaserScan & filtered = s->sensorData().laserScanRaw();
+		ASSERT_EQ(filtered.size(), 2);
+		EXPECT_FALSE(filtered.isOrganized());
+		EXPECT_EQ(filtered.format(), LaserScan::kXYZ);
+		EXPECT_FLOAT_EQ(filtered.point(0)[0], 0.0f);
+		EXPECT_FLOAT_EQ(filtered.point(0)[1], 0.0f);
+		EXPECT_FLOAT_EQ(filtered.point(1)[0], 2.0f);
+		EXPECT_FLOAT_EQ(filtered.point(1)[1], 0.5f);
+
+		memory.close(false);
+	}
+	UFile::erase(dbPath.c_str());
+}
+
 // ---------------------------------------------------------------------------
 // Memory::computeIcpTransformMulti(): proximity refinement between two nodes
 // using their laser scans. Until now this only ran during the end-to-end
@@ -5303,4 +5918,175 @@ TEST(MemoryTest, StereoFromMotionWords3DAreIndexedByKeypoint)
 		EXPECT_NEAR(pt.z, depth, 0.1f * depth) << "word " << iter->first << " kpt " << iter->second;
 	}
 	EXPECT_GT(triangulated, 20);
+}
+
+// Mem/StereoFromMotion on RGB-only input with a camera that moves relative to
+// the base frame between the two nodes (e.g., a camera on a moving head): the
+// camera motion used to scale the words3D triangulated from odometry must use
+// each node's own local transform. Here the camera moves by tx along its x
+// axis in total, half of it from the base motion and half of it from the
+// local transform of the second node, so the images are the same as in the
+// tests above.
+TEST(MemoryTest, StereoFromMotionWords3DWithCameraMovingOnBase)
+{
+	const float fx = 300.0f;
+	const float cx = 160.0f;
+	const float cy = 120.0f;
+	const float tx = 0.6f;
+	const int bandHeight = 60;
+	const int bandShifts[4] = {100, 24, 60, 40}; // pixels, depths of 1.8, 7.5, 3 and 4.5 m
+	const int maxShift = 100;
+
+	cv::Mat scene(240, 320 + maxShift, CV_8UC1);
+	cv::theRNG().state = 42;
+	cv::randu(scene, cv::Scalar(0), cv::Scalar(255));
+	cv::GaussianBlur(scene, scene, cv::Size(5, 5), 1.5);
+	const cv::Mat imageA = scene(cv::Rect(0, 0, 320, 240)).clone();
+	cv::Mat imageB(240, 320, CV_8UC1);
+	for(int b=0; b<4; ++b)
+	{
+		scene(cv::Rect(bandShifts[b], b*bandHeight, 320, bandHeight)).copyTo(imageB(cv::Rect(0, b*bandHeight, 320, bandHeight)));
+	}
+
+	// Camera looking forward, 0.3 m in front, 0.1 m to the right and 0.5 m above base origin,
+	// then moved by tx/2 along base -y (camera +x) relative to the base for the second node.
+	const Transform localTransformA = Transform(0.3f, -0.1f, 0.5f, 0, 0, 0) * CameraModel::opticalRotation();
+	const Transform localTransformB = Transform(0.3f, -0.1f - tx/2.0f, 0.5f, 0, 0, 0) * CameraModel::opticalRotation();
+	const CameraModel modelA(fx, fx, cx, cy, localTransformA, 0, cv::Size(320, 240));
+	const CameraModel modelB(fx, fx, cx, cy, localTransformB, 0, cv::Size(320, 240));
+
+	ParametersMap params;
+	params[Parameters::kMemStereoFromMotion()] = "true";
+	params[Parameters::kMemRehearsalSimilarity()] = "1.0"; // keep both nodes
+	params[Parameters::kMemBadSignaturesIgnored()] = "false";
+	// Deterministic matching (kd-trees are randomized)
+	params[Parameters::kKpNNStrategy()] = "0"; // FLANN Linear
+	params[Parameters::kVisCorNNType()] = "0"; // FLANN Linear
+	Memory memory(params);
+	ASSERT_TRUE(memory.init(""));
+
+	// The base moves the other tx/2 along base -y (camera +x).
+	const cv::Mat covariance = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	ASSERT_TRUE(memory.update(SensorData(imageA, modelA), Transform::getIdentity(), covariance));
+	ASSERT_TRUE(memory.update(SensorData(imageB, modelB), Transform(0, -tx/2.0f, 0, 0, 0, 0), covariance));
+
+	const Signature * s = memory.getSignature(memory.getLastSignatureId());
+	ASSERT_NE(s, nullptr);
+	ASSERT_GT(s->getWords().size(), 8u);
+	ASSERT_EQ(s->getWords3().size(), s->getWordsKpts().size());
+
+	int triangulated = 0;
+	for(std::multimap<int, int>::const_iterator iter=s->getWords().begin(); iter!=s->getWords().end(); ++iter)
+	{
+		const cv::Point3f & word3 = s->getWords3()[iter->second];
+		const cv::Point2f & kpt = s->getWordsKpts()[iter->second].pt;
+		const int band = int(kpt.y) / bandHeight;
+		if(!util3d::isFinite(word3) ||
+		   int(kpt.y) % bandHeight < 8 || int(kpt.y) % bandHeight >= bandHeight - 8) // ignore band borders
+		{
+			continue;
+		}
+		++triangulated;
+		// words3D are in base frame of the node
+		const cv::Point3f pt = util3d::transformPoint(word3, localTransformB.inverse());
+		ASSERT_GT(pt.z, 0.0f) << "word " << iter->first << " kpt " << iter->second;
+		EXPECT_NEAR(fx * pt.x / pt.z + cx, kpt.x, 2.0f) << "word " << iter->first << " kpt " << iter->second;
+		EXPECT_NEAR(fx * pt.y / pt.z + cy, kpt.y, 2.0f) << "word " << iter->first << " kpt " << iter->second;
+		const float depth = fx * tx / bandShifts[band];
+		EXPECT_NEAR(pt.z, depth, 0.1f * depth) << "word " << iter->first << " kpt " << iter->second;
+	}
+	EXPECT_GT(triangulated, 20);
+}
+
+// ---------------------------------------------------------------------------
+// Db/DescriptorQuantization
+// ---------------------------------------------------------------------------
+
+TEST(MemoryTest, DescriptorsQuantizedBeforeAddingToDictionary)
+{
+	// Descriptors are quantized right after extraction, so the dictionary
+	// and the signature use in this session the same descriptors as those
+	// reloaded from the database afterwards.
+	for(int bits : {8, 16})
+	{
+		SCOPED_TRACE(bits);
+		const std::string dbPath = uniqueDbPath();
+		ParametersMap params = dictionaryDbParams();
+		params[Parameters::kDbDescriptorQuantization()] = uNumber2Str(bits);
+
+		const int kKeypoints = 5;
+		cv::Mat descriptors(kKeypoints, 128, CV_32FC1);
+		cv::RNG rng(3);
+		rng.fill(descriptors, cv::RNG::UNIFORM, 0.0f, 1.0f);
+		for(int i=0; i<kKeypoints; ++i)
+		{
+			cv::normalize(descriptors.row(i), descriptors.row(i));
+		}
+		const cv::Mat expected = dequantizeDescriptors(quantizeDescriptors(descriptors, bits), descriptors.cols);
+		ASSERT_GT(cv::norm(descriptors, expected, cv::NORM_INF), 0.0);
+
+		std::map<int, cv::Mat> sessionWords;
+		int nodeId = 0;
+		{
+			Memory memory(params);
+			// The database driver is created with the parameters given to init()
+			ASSERT_TRUE(memory.init(dbPath, true, params));
+			cv::Mat image(8, 8, CV_8UC1, cv::Scalar(128));
+			SensorData data(image);
+			std::vector<cv::KeyPoint> kpts;
+			std::vector<cv::Point3f> pts3;
+			for(int i=0; i<kKeypoints; ++i)
+			{
+				kpts.push_back(cv::KeyPoint(float(i), float(i), 3.0f));
+				pts3.push_back(cv::Point3f(float(i), 0.0f, 1.0f));
+			}
+			data.setFeatures(kpts, pts3, descriptors);
+			Statistics stats;
+			ASSERT_TRUE(memory.update(data, Transform::getIdentity(), cv::Mat::eye(6, 6, CV_64FC1), std::vector<float>(), &stats));
+			EXPECT_TRUE(stats.data().count(Statistics::kTimingMemDescriptors_quantization()));
+			nodeId = memory.getLastSignatureId();
+			const Signature * s = memory.getSignature(nodeId);
+			ASSERT_NE(s, nullptr);
+			ASSERT_EQ(s->getWordsDescriptors().rows, kKeypoints);
+			EXPECT_EQ(cv::norm(expected, s->getWordsDescriptors(), cv::NORM_INF), 0.0);
+
+			const std::map<int, VisualWord *> & words = memory.getVWDictionary()->getVisualWords();
+			ASSERT_EQ((int)words.size(), kKeypoints);
+			for(std::map<int, VisualWord *>::const_iterator iter=words.begin(); iter!=words.end(); ++iter)
+			{
+				sessionWords[iter->first] = iter->second->getDescriptor().clone();
+				bool found = false;
+				for(int i=0; i<kKeypoints && !found; ++i)
+				{
+					found = cv::norm(expected.row(i), iter->second->getDescriptor(), cv::NORM_INF) == 0.0;
+				}
+				EXPECT_TRUE(found) << "word " << iter->first << " doesn't have a quantized descriptor";
+			}
+			memory.close(true);
+		}
+
+		// Reloaded descriptors are exactly those used in the session
+		DBDriver * driver = DBDriver::create();
+		ASSERT_TRUE(driver->openConnection(dbPath));
+		std::set<int> ids;
+		for(std::map<int, cv::Mat>::iterator iter=sessionWords.begin(); iter!=sessionWords.end(); ++iter)
+		{
+			ids.insert(iter->first);
+		}
+		std::list<VisualWord *> loaded;
+		driver->loadWords(ids, loaded);
+		EXPECT_EQ(loaded.size(), sessionWords.size());
+		for(VisualWord * w : loaded)
+		{
+			EXPECT_EQ(cv::norm(sessionWords.at(w->id()), w->getDescriptor(), cv::NORM_INF), 0.0);
+			delete w;
+		}
+		Signature * s = driver->loadSignature(nodeId);
+		ASSERT_NE(s, nullptr);
+		EXPECT_EQ(cv::norm(expected, s->getWordsDescriptors(), cv::NORM_INF), 0.0);
+		delete s;
+		driver->closeConnection(false);
+		delete driver;
+		UFile::erase(dbPath.c_str());
+	}
 }

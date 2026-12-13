@@ -794,3 +794,27 @@ TEST_F(ULoggerTest, AllPrintOptions)
     file.close(); 
 }
 
+// setLevel() is called from runtime services while other threads log, and write() reads the
+// level (issue #1764). The value written must be the one a later read observes.
+TEST_F(ULoggerTest, LevelSetFromAnotherThreadIsObserved)
+{
+    ULogger::setLevel(ULogger::kInfo);
+
+    std::atomic<bool> stop(false);
+    std::thread reader([&stop]() {
+        while(!stop.load())
+        {
+            (void)ULogger::level();
+        }
+    });
+
+    for(int i = 0; i < 1000; ++i)
+    {
+        ULogger::setLevel(i % 2 == 0 ? ULogger::kDebug : ULogger::kWarning);
+    }
+    ULogger::setLevel(ULogger::kError);
+    stop = true;
+    reader.join();
+
+    EXPECT_EQ(ULogger::kError, ULogger::level());
+}

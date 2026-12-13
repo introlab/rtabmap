@@ -1,4 +1,12 @@
 #include <gtest/gtest.h>
+#include <vector>
+#include <rtabmap/utilite/UTimer.h>
+#include <rtabmap/utilite/UMutex.h>
+#include <rtabmap/utilite/UEventsHandler.h>
+#include <rtabmap/utilite/UEventsManager.h>
+#include <rtabmap/core/SensorEvent.h>
+#include <rtabmap/core/OdometryEvent.h>
+#include <rtabmap/core/OdometryThread.h>
 #include <rtabmap/core/Odometry.h>
 #include <rtabmap/core/OdometryInfo.h>
 #include <rtabmap/core/CameraModel.h>
@@ -43,17 +51,29 @@ public:
 	{
 		return lastGuess_;
 	}
+	const cv::Size & lastImageSize() const
+	{
+		return lastImageSize_;
+	}
+	const cv::Size & lastDepthSize() const
+	{
+		return lastDepthSize_;
+	}
 
 protected:
-	Transform computeTransform(SensorData &, const Transform & guess, OdometryInfo *) override
+	Transform computeTransform(SensorData & data, const Transform & guess, OdometryInfo *) override
 	{
 		lastGuess_ = guess;
+		lastImageSize_ = data.imageRaw().size();
+		lastDepthSize_ = data.depthRaw().size();
 		return nextTransform_;
 	}
 
 private:
 	Transform nextTransform_;
 	Transform lastGuess_;
+	cv::Size lastImageSize_;
+	cv::Size lastDepthSize_;
 };
 
 SensorData makeImageData(int id, double stamp)
@@ -183,6 +203,87 @@ TEST(OdometryTest, ProcessLostReturnsNullTransform)
 	EXPECT_TRUE(t.isNull());
 	EXPECT_TRUE(info.lost);
 	EXPECT_EQ(odometry.framesProcessed(), 0u);
+}
+
+// Odom/ImageDecimation registers the decimated frame...
+TEST(OdometryTest, ProcessRegistersTheDecimatedFrame)
+{
+	ParametersMap parameters = baseTestParameters();
+	parameters.insert(ParametersPair(Parameters::kOdomImageDecimation(), "2"));
+	MockOdometry odometry(parameters);
+	odometry.setNextTransform(Transform::getIdentity());
+
+	SensorData data(cv::Mat::zeros(32, 32, CV_8UC1), cv::Mat::zeros(32, 32, CV_16UC1),
+			CameraModel(100.0, 100.0, 16.0, 16.0, CameraModel::opticalRotation(), 0, cv::Size(32, 32)), 1, 1.0);
+	odometry.process(data);
+	EXPECT_EQ(odometry.lastImageSize(), cv::Size(16, 16));
+	EXPECT_EQ(odometry.lastDepthSize(), cv::Size(16, 16));
+}
+
+// ... unless the decimation doesn't divide the images exactly: the RGB resized by 3 would be
+// rounded (11x11 from 32x32), out of step with the depth (decimated exactly by 4 to the 10
+// rows of 32/3) and with the calibration, so the frame is registered as it is.
+TEST(OdometryTest, ProcessDoesNotDecimateImagesNotDividedExactly)
+{
+	ParametersMap parameters = baseTestParameters();
+	parameters.insert(ParametersPair(Parameters::kOdomImageDecimation(), "3"));
+	MockOdometry odometry(parameters);
+	odometry.setNextTransform(Transform::getIdentity());
+
+	SensorData data(cv::Mat::zeros(32, 32, CV_8UC1), cv::Mat::zeros(32, 32, CV_16UC1),
+			CameraModel(100.0, 100.0, 16.0, 16.0, CameraModel::opticalRotation(), 0, cv::Size(32, 32)), 1, 1.0);
+	odometry.process(data);
+	EXPECT_EQ(odometry.lastImageSize(), cv::Size(32, 32));
+	EXPECT_EQ(odometry.lastDepthSize(), cv::Size(32, 32));
+}
+
+// Same when the depth decimation wouldn't be exact: 30 rows by 3 is 10, which the depth
+// reaches decimated by 3, not dividing its 32 columns (util2d::decimate() asserts).
+TEST(OdometryTest, ProcessDoesNotDecimateWhenTheDepthDecimationIsNotExact)
+{
+	ParametersMap parameters = baseTestParameters();
+	parameters.insert(ParametersPair(Parameters::kOdomImageDecimation(), "3"));
+	MockOdometry odometry(parameters);
+	odometry.setNextTransform(Transform::getIdentity());
+
+	SensorData data(cv::Mat::zeros(30, 32, CV_8UC1), cv::Mat::zeros(30, 32, CV_16UC1),
+			CameraModel(100.0, 100.0, 16.0, 15.0, CameraModel::opticalRotation(), 0, cv::Size(32, 30)), 1, 1.0);
+	odometry.process(data);
+	EXPECT_EQ(odometry.lastImageSize(), cv::Size(32, 30));
+	EXPECT_EQ(odometry.lastDepthSize(), cv::Size(32, 30));
+}
+
+// Same with a camera smaller than Odom/ImageDecimation: no depth decimation can be
+// computed (0 rows), which is not exact either, rather than dividing by 0.
+TEST(OdometryTest, ProcessDoesNotDecimateACalibrationSmallerThanTheDecimation)
+{
+	ParametersMap parameters = baseTestParameters();
+	parameters.insert(ParametersPair(Parameters::kOdomImageDecimation(), "3"));
+	MockOdometry odometry(parameters);
+	odometry.setNextTransform(Transform::getIdentity());
+
+	SensorData data(cv::Mat::zeros(2, 2, CV_8UC1), cv::Mat::zeros(2, 2, CV_16UC1),
+			CameraModel(100.0, 100.0, 1.0, 1.0, CameraModel::opticalRotation(), 0, cv::Size(2, 2)), 1, 1.0);
+	odometry.process(data);
+	EXPECT_EQ(odometry.lastImageSize(), cv::Size(2, 2));
+	EXPECT_EQ(odometry.lastDepthSize(), cv::Size(2, 2));
+}
+
+// A RealSense D435 at its defaults (1280x720 color, 848x480 depth) decimated by 4: the
+// depth reaches the 180 rows of the decimated RGB only decimated by 3, which doesn't
+// divide it. The factor itself does, so it is used for the depth instead of refusing.
+TEST(OdometryTest, ProcessDecimatesTheDepthByTheFactorWhenItDividesIt)
+{
+	ParametersMap parameters = baseTestParameters();
+	parameters.insert(ParametersPair(Parameters::kOdomImageDecimation(), "4"));
+	MockOdometry odometry(parameters);
+	odometry.setNextTransform(Transform::getIdentity());
+
+	SensorData data(cv::Mat::zeros(720, 1280, CV_8UC1), cv::Mat::zeros(480, 848, CV_16UC1),
+			CameraModel(900.0, 900.0, 640.0, 360.0, CameraModel::opticalRotation(), 0, cv::Size(1280, 720)), 1, 1.0);
+	odometry.process(data);
+	EXPECT_EQ(odometry.lastImageSize(), cv::Size(320, 180));
+	EXPECT_EQ(odometry.lastDepthSize(), cv::Size(212, 120));
 }
 
 TEST(OdometryTest, DefaultCapabilityFlags)
@@ -904,4 +1005,79 @@ TEST(OdometryTest, InitialOrientationIsTheImuOrientationAtTheFirstFrame)
 		given->process(imu);
 	}
 	EXPECT_NEAR(given->getPose().theta(), 1.0, 1e-6);
+}
+
+namespace {
+
+// Collects the poses of the OdometryEvents posted by an OdometryThread.
+class OdometryEventCollector : public UEventsHandler
+{
+public:
+	std::vector<Transform> snapshot() const
+	{
+		UScopeMutex lock(mutex_);
+		return poses_;
+	}
+	size_t size() const
+	{
+		UScopeMutex lock(mutex_);
+		return poses_.size();
+	}
+protected:
+	virtual bool handleEvent(UEvent * event)
+	{
+		if(event->getClassName().compare("OdometryEvent") == 0)
+		{
+			UScopeMutex lock(mutex_);
+			poses_.push_back(((OdometryEvent*)event)->pose());
+		}
+		return false;
+	}
+private:
+	mutable UMutex mutex_;
+	std::vector<Transform> poses_;
+};
+
+} // namespace
+
+// The odometry thread feeds the buffered IMU to the odometry up to the end of
+// a timed sweep before processing it (deskewing predicts the pose of every
+// point with the IMU). The sweep is organized (rings x columns): its last point
+// is on the last row, where a 1xN addressing of the scan would be out of bounds.
+TEST(OdometryTest, OdometryThreadFeedsTheImuUpToTheEndOfATimedSweep)
+{
+	Trajectory turning;
+	turning.yawRate = 1.0;
+	ParametersMap parameters;
+	parameters.insert(ParametersPair(Parameters::kRegStrategy(), "1"));
+	parameters.insert(ParametersPair(Parameters::kIcpVoxelSize(), "0"));
+	OdometryThread thread(Odometry::create(parameters));
+
+	OdometryEventCollector collector;
+	UEventsManager::addHandler(&collector);
+	UEventsManager::addHandler(&thread); // the thread gets the sensor and IMU events through the events manager
+	thread.start();
+	uSleep(50);
+	// IMU up to the end of the sweep, then the sweep
+	const double stamp = 1.0;
+	for(double t = 0.0; t <= stamp + kSweep + 0.005; t += 0.005)
+	{
+		UEventsManager::post(new IMUEvent(makeImu(turning, t), t));
+	}
+	UEventsManager::post(new SensorEvent(SensorData(makeSweep(turning, stamp), cv::Mat(), cv::Mat(), CameraModel(), 1, stamp)));
+	UTimer timer;
+	while(timer.elapsed() < 5.0 && collector.size() == 0)
+	{
+		uSleep(5);
+	}
+	thread.kill();
+	thread.join(true);
+	UEventsManager::removeHandler(&thread);
+	UEventsManager::removeHandler(&collector);
+
+	const std::vector<Transform> poses = collector.snapshot();
+	ASSERT_FALSE(poses.empty()) << "no odometry event: the thread didn't process the sweep";
+	EXPECT_FALSE(poses[0].isNull());
+	// The first frame starts at the IMU orientation of its stamp
+	EXPECT_NEAR(poses[0].theta(), turning.yawRate*stamp, 0.01);
 }

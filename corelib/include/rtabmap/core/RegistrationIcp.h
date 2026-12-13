@@ -113,8 +113,13 @@ private:
 	std::string _debugExportFormat;
 	std::string _workingDir;
 
-	void * _libpointmatcherICP;
-	void * _libpointmatcherICPFilters;
+	// Create a libpointmatcher ICP (PM::ICP) configured with the current
+	// parameters. icpFilters is set only if a config file with filters is used.
+	void createLibpointmatcherICP(void *& icp, void *& icpFilters) const;
+
+	// Pool of libpointmatcher ICP instances (one per concurrent call
+	// of computeTransformation()), only set when Icp/Strategy=1.
+	void * _libpointmatcherICPPool;
 };
 
 }

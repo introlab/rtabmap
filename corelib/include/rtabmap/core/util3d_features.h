@@ -171,6 +171,36 @@ std::map<int, cv::Point3f> RTABMAP_CORE_EXPORT generateWords3DMono(
 		std::vector<int> * matchesOut = 0);
 
 /**
+ * @brief Triangulates 3D words from two monocular views by epipolar geometry.
+ *
+ * Same as the overload above (which uses the same camera model for both views),
+ * but each view has its own camera model, e.g. when the camera moved relative to
+ * the base frame between the two views (camera on a moving head or arm) or when
+ * the two views come from different cameras.
+ *
+ * @param kpts Keypoints of the ref view (by word ID).
+ * @param previousKpts Keypoints of the next view (by word ID).
+ * @param refCameraModel Camera model of the ref view. Its camera matrix is used for the five-point algorithm.
+ * @param nextCameraModel Camera model of the next view. If its intrinsics are not the same as the ref ones,
+ *        its keypoints are converted to the ref image coordinates before the five-point algorithm.
+ * @param cameraTransform In: motion guess (pose of the next base frame in the ref base frame), used for the scale,
+ *        or null. Out: estimated motion (pose of the next base frame in the ref base frame).
+ * @return The 3D words in the ref base frame.
+ */
+std::map<int, cv::Point3f> RTABMAP_CORE_EXPORT generateWords3DMono(
+		const std::map<int, cv::KeyPoint> & kpts,
+		const std::map<int, cv::KeyPoint> & previousKpts,
+		const CameraModel & refCameraModel,
+		const CameraModel & nextCameraModel,
+		Transform & cameraTransform,
+		float ransacReprojThreshold = 3.0f,
+		float ransacConfidence = 0.99f,
+		int varianceMedianRatio = 4,
+		const std::map<int, cv::Point3f> & refGuess3D = std::map<int, cv::Point3f>(),
+		double * variance = 0,
+		std::vector<int> * matchesOut = 0);
+
+/**
  * @brief Aggregates word IDs and corresponding keypoints into a multimap.
  * 
  * This function pairs each word ID from the input list with the corresponding keypoint

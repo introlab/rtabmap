@@ -297,20 +297,29 @@ namespace {
 // translation).
 struct MonoScene
 {
-    CameraModel model;
+    CameraModel model; // ref camera
+    CameraModel nextModel; // next camera
     Transform baseMotion; // pose of next base frame in ref base frame
     std::map<int, cv::KeyPoint> refWords;
     std::map<int, cv::KeyPoint> nextWords;
     std::map<int, cv::Point3f> points3D; // ground truth, in ref base frame
 };
 
-MonoScene makeMonoScene()
+// By default, the next camera is the same as the ref camera. nextLocalTransform
+// (relative to base frame) and nextK (fx, fy, cx, cy) can be set to simulate
+// a camera that moved relative to the base, or a different camera.
+MonoScene makeMonoScene(
+        const Transform & nextLocalTransform = Transform(),
+        const cv::Vec4d & nextK = cv::Vec4d(300.0, 300.0, 160.0, 120.0))
 {
     MonoScene scene;
     const Transform localTransform = Transform(0.3f, -0.1f, 0.5f, 0, 0, 0) * CameraModel::opticalRotation();
     scene.model = CameraModel(300.0, 300.0, 160.0, 120.0, localTransform, 0, cv::Size(320, 240));
+    scene.nextModel = CameraModel(nextK[0], nextK[1], nextK[2], nextK[3],
+        nextLocalTransform.isNull()?localTransform:nextLocalTransform, 0, cv::Size(320, 240));
     scene.baseMotion = Transform(0.15f, 0.05f, 0.0f, 0.0f, 0.0f, 0.15f);
-    const Transform cameraMotion = localTransform.inverse() * scene.baseMotion * localTransform;
+    // pose of the next camera in the ref camera frame
+    const Transform cameraMotion = localTransform.inverse() * scene.baseMotion * scene.nextModel.localTransform();
 
     cv::RNG rng(42);
     for(int id=1; id<=200; ++id)
@@ -324,8 +333,8 @@ MonoScene makeMonoScene()
         }
         float uA, vA, uB, vB;
         scene.model.reproject(ptA.x, ptA.y, ptA.z, uA, vA);
-        scene.model.reproject(ptB.x, ptB.y, ptB.z, uB, vB);
-        if(scene.model.inFrame(uA, vA) && scene.model.inFrame(uB, vB))
+        scene.nextModel.reproject(ptB.x, ptB.y, ptB.z, uB, vB);
+        if(scene.model.inFrame(uA, vA) && scene.nextModel.inFrame(uB, vB))
         {
             scene.refWords.insert(std::make_pair(id, cv::KeyPoint(uA, vA, 3)));
             scene.nextWords.insert(std::make_pair(id, cv::KeyPoint(uB, vB, 3)));
@@ -333,6 +342,20 @@ MonoScene makeMonoScene()
         }
     }
     return scene;
+}
+
+void expectBaseMotion(const MonoScene & scene, const Transform & cameraTransform)
+{
+    ASSERT_FALSE(cameraTransform.isNull());
+    float roll, pitch, yaw, gtRoll, gtPitch, gtYaw;
+    cameraTransform.getEulerAngles(roll, pitch, yaw);
+    scene.baseMotion.getEulerAngles(gtRoll, gtPitch, gtYaw);
+    EXPECT_NEAR(cameraTransform.x(), scene.baseMotion.x(), 0.005f);
+    EXPECT_NEAR(cameraTransform.y(), scene.baseMotion.y(), 0.005f);
+    EXPECT_NEAR(cameraTransform.z(), scene.baseMotion.z(), 0.005f);
+    EXPECT_NEAR(roll, gtRoll, 0.005f);
+    EXPECT_NEAR(pitch, gtPitch, 0.005f);
+    EXPECT_NEAR(yaw, gtYaw, 0.005f);
 }
 
 void expectWordsInBaseFrame(const MonoScene & scene, const std::map<int, cv::Point3f> & words3D)
@@ -400,5 +423,53 @@ TEST(Util3dFeaturesTest, GenerateWords3DMonoVarianceWithLeverArm) {
 
     EXPECT_GE(variance, 0.0);
     EXPECT_LT(variance, 1e-4);
+    expectWordsInBaseFrame(scene, words3D);
+}
+
+// Camera moving relative to the base between the two views (e.g., camera on a
+// moving head panning and translating): with a camera model per view, the
+// returned transform is the base motion and the words are in the ref base frame.
+TEST(Util3dFeaturesTest, GenerateWords3DMonoWithCameraMovingOnBaseAndMotionGuess) {
+    MonoScene scene = makeMonoScene(
+        Transform(0.3f, -0.25f, 0.55f, 0, 0, 0.1f) * CameraModel::opticalRotation());
+    ASSERT_GT(scene.points3D.size(), 50u);
+
+    Transform cameraTransform = scene.baseMotion;
+    std::map<int, cv::Point3f> words3D = util3d::generateWords3DMono(
+        scene.refWords, scene.nextWords, scene.model, scene.nextModel, cameraTransform, 1.0f);
+
+    expectBaseMotion(scene, cameraTransform);
+    expectWordsInBaseFrame(scene, words3D);
+}
+
+TEST(Util3dFeaturesTest, GenerateWords3DMonoWithCameraMovingOnBaseAndPointsGuess) {
+    MonoScene scene = makeMonoScene(
+        Transform(0.3f, -0.25f, 0.55f, 0, 0, 0.1f) * CameraModel::opticalRotation());
+    ASSERT_GT(scene.points3D.size(), 50u);
+
+    Transform cameraTransform;
+    double variance = -1.0;
+    std::map<int, cv::Point3f> words3D = util3d::generateWords3DMono(
+        scene.refWords, scene.nextWords, scene.model, scene.nextModel, cameraTransform, 1.0f, 0.99f, 4,
+        scene.points3D, &variance);
+
+    expectBaseMotion(scene, cameraTransform);
+    EXPECT_GE(variance, 0.0);
+    EXPECT_LT(variance, 1e-4);
+    expectWordsInBaseFrame(scene, words3D);
+}
+
+// Next view taken by a camera with different intrinsics (here a narrower field
+// of view: the RANSAC threshold is lowered, as 1 pixel already accepts a
+// slightly wrong essential matrix with all points inliers).
+TEST(Util3dFeaturesTest, GenerateWords3DMonoWithDifferentIntrinsics) {
+    MonoScene scene = makeMonoScene(Transform(), cv::Vec4d(400.0, 390.0, 170.0, 110.0));
+    ASSERT_GT(scene.points3D.size(), 50u);
+
+    Transform cameraTransform = scene.baseMotion;
+    std::map<int, cv::Point3f> words3D = util3d::generateWords3DMono(
+        scene.refWords, scene.nextWords, scene.model, scene.nextModel, cameraTransform, 0.1f);
+
+    expectBaseMotion(scene, cameraTransform);
     expectWordsInBaseFrame(scene, words3D);
 }

@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 #include <rtabmap/core/Compression.h>
+#include <rtabmap/core/rvl_codec.h>
 #include <rtabmap/utilite/UException.h>
 #include <opencv2/core.hpp>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 
@@ -403,6 +406,66 @@ TEST(CompressionTest, MalformedDepthFormatsDecodeToEmpty)
 	EXPECT_TRUE(uncompressImage(nullptr, 0).empty());
 }
 
+// Header announces 4x4=16 pixels but the payload encodes zeros=20: 4 more
+// pixels than the output can hold. The decoder must refuse the blob instead
+// of writing past the end of the output buffer.
+TEST(CompressionTest, RvlDepthBlobWithOverlongRunDecodesToEmpty)
+{
+	std::vector<unsigned char> bytes(kCompressedDepthRvlHeaderSize, 0);
+	memcpy(&bytes[0], kCompressedDepthRvlSignature, 8);
+	const uint32_t cols = 4, rows = 4;
+	memcpy(&bytes[8], &cols, 4);
+	memcpy(&bytes[12], &rows, 4);
+	const unsigned char payload[] = {0x00, 0x00, 0x00, 0xC2};
+	bytes.insert(bytes.end(), payload, payload + sizeof(payload));
+
+	EXPECT_EQ(compressedDepthFormat(bytes), ".rvl");
+	EXPECT_TRUE(uncompressImage(bytes).empty());
+}
+
+// Valid stream, exact round trip, and rejection of a truncated input or
+// an output smaller than what the stream encodes.
+TEST(CompressionTest, RvlCodecBounds)
+{
+	const int numPixels = 6;
+	const cv::Mat depth = cv::Mat_<uint16_t>({2, 3}, {1000, 1001, 1002, 1010, 1011, 1012});
+
+	// Worst case is 1.5 * numPixels + 4 bytes, rounded up to whole words.
+	std::vector<unsigned char> encoded(16);
+	RvlCodec codec;
+	const int compressedSize = codec.CompressRVL(depth.ptr<uint16_t>(), encoded.data(), numPixels);
+	ASSERT_GT(compressedSize, 0);
+
+	std::vector<uint16_t> decoded(numPixels);
+	ASSERT_EQ(compressedSize, 8); // 12 nibbles: two words, the second one needed for the last values
+	EXPECT_TRUE(codec.DecompressRVL(encoded.data(), (size_t)compressedSize, decoded.data(), numPixels));
+	EXPECT_EQ(memcmp(decoded.data(), depth.data, numPixels * sizeof(uint16_t)), 0);
+
+	// Deprecated API without input size: same result for a valid stream
+	std::vector<uint16_t> decodedOld(numPixels);
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable: 4996)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+	codec.DecompressRVL(encoded.data(), decodedOld.data(), numPixels);
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
+#endif
+	EXPECT_EQ(decodedOld, decoded);
+
+	// Truncated by one word: the end-of-input check must stop the decoder
+	EXPECT_FALSE(codec.DecompressRVL(encoded.data(), (size_t)compressedSize - 4, decoded.data(), numPixels));
+	// Not a whole number of words
+	EXPECT_FALSE(codec.DecompressRVL(encoded.data(), 2, decoded.data(), numPixels));
+	// Output smaller than what the stream encodes
+	EXPECT_FALSE(codec.DecompressRVL(encoded.data(), (size_t)compressedSize, decoded.data(), 4));
+}
+
 TEST(CompressionTest, CompressionThreadRejectsInvalidFormat)
 {
 	// std::string: a string literal would select the (bytes, isImage) constructor
@@ -410,4 +473,114 @@ TEST(CompressionTest, CompressionThreadRejectsInvalidFormat)
 	EXPECT_THROW(CompressionThread(depth, std::string(".jpg:10")), UException);
 	EXPECT_THROW(CompressionThread(depth, std::string(".bmp")), UException);
 	EXPECT_NO_THROW(CompressionThread(depth, std::string(".rvl:10:100")));
+}
+
+// ---------------------------------------------------------------------------
+// Descriptor quantization (Db/DescriptorQuantization)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// L2-normalized SIFT-like descriptors (positive values in [0, ~0.4]), plus a row
+// with negative values like SURF or SuperPoint descriptors.
+cv::Mat makeFloatDescriptors(int rows, int cols)
+{
+	cv::RNG rng(42);
+	cv::Mat descriptors(rows, cols, CV_32FC1);
+	rng.fill(descriptors, cv::RNG::UNIFORM, 0.0f, 1.0f);
+	for(int i=0; i<rows-1; ++i)
+	{
+		cv::normalize(descriptors.row(i), descriptors.row(i));
+	}
+	rng.fill(descriptors.row(rows-1), cv::RNG::UNIFORM, -0.5f, 0.5f);
+	return descriptors;
+}
+
+} // namespace
+
+TEST(CompressionTest, QuantizedDescriptorBitsDetection)
+{
+	EXPECT_EQ(quantizedDescriptorSize(128, 8), 8u + 128u);
+	EXPECT_EQ(quantizedDescriptorSize(128, 16), 8u + 256u);
+	EXPECT_EQ(quantizedDescriptorBits(8 + 128, 128), 8);
+	EXPECT_EQ(quantizedDescriptorBits(8 + 256, 128), 16);
+	// Raw descriptor sizes are never detected as quantized
+	EXPECT_EQ(quantizedDescriptorBits(128, 128), 0);     // CV_8U
+	EXPECT_EQ(quantizedDescriptorBits(128*4, 128), 0);   // CV_32F
+	EXPECT_EQ(quantizedDescriptorBits(32, 32), 0);       // binary (e.g., ORB)
+	EXPECT_EQ(quantizedDescriptorBits(16, 4), 0);        // 4 floats = 16-bits quantized size
+	EXPECT_EQ(quantizedDescriptorBits(100, 128), 0);
+	EXPECT_EQ(quantizedDescriptorBits(136, 0), 0);
+}
+
+TEST(CompressionTest, QuantizeDescriptorsRoundTrip)
+{
+	const cv::Mat descriptors = makeFloatDescriptors(20, 128);
+	for(int bits : {8, 16})
+	{
+		SCOPED_TRACE(bits);
+		const cv::Mat quantized = quantizeDescriptors(descriptors, bits);
+		ASSERT_EQ(quantized.type(), CV_8UC1);
+		ASSERT_EQ(quantized.rows, descriptors.rows);
+		ASSERT_EQ(quantized.cols, (int)quantizedDescriptorSize(descriptors.cols, bits));
+
+		const cv::Mat restored = dequantizeDescriptors(quantized, descriptors.cols);
+		ASSERT_EQ(restored.type(), CV_32FC1);
+		ASSERT_EQ(restored.rows, descriptors.rows);
+		ASSERT_EQ(restored.cols, descriptors.cols);
+		const double levels = bits == 8 ? 255.0 : 65535.0;
+		for(int i=0; i<descriptors.rows; ++i)
+		{
+			double minValue, maxValue;
+			cv::minMaxLoc(descriptors.row(i), &minValue, &maxValue);
+			// Linear quantization between min and max: error is at most half a step
+			// (plus float rounding when restoring the values)
+			const double tolerance = (maxValue - minValue) / levels / 2.0 +
+					4.0 * std::numeric_limits<float>::epsilon() * std::max(std::fabs(minValue), std::fabs(maxValue));
+			EXPECT_LE(cv::norm(descriptors.row(i), restored.row(i), cv::NORM_INF), tolerance) << "row " << i;
+			// min and max are restored exactly
+			double rMin, rMax;
+			cv::minMaxLoc(restored.row(i), &rMin, &rMax);
+			EXPECT_EQ(minValue, rMin);
+			EXPECT_EQ(maxValue, rMax);
+		}
+	}
+}
+
+TEST(CompressionTest, QuantizeDescriptorsIsIdempotent)
+{
+	// Memory quantizes descriptors right after extraction, then the database
+	// quantizes them again when saving: that second pass must not change them,
+	// so that descriptors reloaded from the database are the ones used in the session.
+	const cv::Mat descriptors = makeFloatDescriptors(50, 128);
+	for(int bits : {8, 16})
+	{
+		SCOPED_TRACE(bits);
+		const cv::Mat quantized = quantizeDescriptors(descriptors, bits);
+		const cv::Mat restored = dequantizeDescriptors(quantized, descriptors.cols);
+		const cv::Mat requantized = quantizeDescriptors(restored, bits);
+		EXPECT_EQ(cv::countNonZero(quantized != requantized), 0);
+		const cv::Mat restored2 = dequantizeDescriptors(requantized, descriptors.cols);
+		EXPECT_EQ(std::memcmp(restored.data, restored2.data, restored.total()*restored.elemSize()), 0);
+	}
+}
+
+TEST(CompressionTest, QuantizeConstantDescriptor)
+{
+	const cv::Mat descriptors(2, 16, CV_32FC1, cv::Scalar(0.25f));
+	for(int bits : {8, 16})
+	{
+		const cv::Mat restored = dequantizeDescriptors(quantizeDescriptors(descriptors, bits), descriptors.cols);
+		EXPECT_EQ(cv::norm(descriptors, restored, cv::NORM_INF), 0.0);
+	}
+}
+
+TEST(CompressionTest, QuantizeDescriptorsInvalidInputs)
+{
+	EXPECT_TRUE(quantizeDescriptors(cv::Mat(), 8).empty());
+	EXPECT_TRUE(dequantizeDescriptors(cv::Mat(), 128).empty());
+	EXPECT_THROW(quantizeDescriptors(cv::Mat::zeros(1, 128, CV_32FC1), 12), UException);
+	EXPECT_THROW(quantizeDescriptors(cv::Mat::zeros(1, 32, CV_8UC1), 8), UException);   // binary descriptors
+	EXPECT_THROW(quantizeDescriptors(cv::Mat::zeros(1, 4, CV_32FC1), 8), UException);   // ambiguous size
+	EXPECT_THROW(dequantizeDescriptors(cv::Mat::zeros(1, 100, CV_8UC1), 128), UException);
 }

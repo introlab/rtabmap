@@ -29,6 +29,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/utilite/UStl.h>
 #include <rtabmap/utilite/UMath.h>
 #include <rtabmap/utilite/UConversion.h>
+#include <rtabmap/utilite/UTimer.h>
 #include <rtabmap/core/Optimizer.h>
 #include <rtabmap/core/Graph.h>
 #include <rtabmap/core/util3d_transforms.h>
@@ -436,6 +437,124 @@ std::map<int, Transform> Optimizer::optimizeIncremental(
 
 	UDEBUG("Failed incremental optimization");
 	return std::map<int, Transform>();
+}
+
+std::map<int, Transform> Optimizer::computeInitialGuessPerSession(
+		int rootId,
+		const std::map<int, Transform> & poses,
+		const std::multimap<int, Link> & links,
+		const std::map<int, int> & mapIds)
+{
+	UASSERT(uContains(poses, rootId));
+	UTimer timer;
+
+	// Nodes and links inside each session
+	std::map<int, std::map<int, Transform> > sessionPoses; // map id -> nodes not yet in a group
+	for(std::map<int, Transform>::const_iterator iter=poses.lower_bound(1); iter!=poses.end(); ++iter)
+	{
+		sessionPoses[uValue(mapIds, iter->first, -1)].insert(*iter);
+	}
+	std::map<int, std::multimap<int, Link> > sessionLinks;
+	for(std::multimap<int, Link>::const_iterator iter=links.begin(); iter!=links.end(); ++iter)
+	{
+		int from = iter->second.from();
+		int to = iter->second.to();
+		if(from > 0 && to > 0 && uValue(mapIds, from, -1) == uValue(mapIds, to, -1))
+		{
+			sessionLinks[uValue(mapIds, from, -1)].insert(*iter);
+		}
+	}
+
+	// Optimize each connected component of each session alone
+	std::vector<std::map<int, Transform> > groups;
+	std::map<int, int> nodeGroups; // node -> group
+	for(std::map<int, std::map<int, Transform> >::iterator iter=sessionPoses.begin(); iter!=sessionPoses.end(); ++iter)
+	{
+		std::map<int, Transform> & remaining = iter->second;
+		const std::multimap<int, Link> & linksIn = sessionLinks[iter->first];
+		while(!remaining.empty())
+		{
+			int seed = remaining.begin()->first;
+			std::map<int, Transform> componentPoses;
+			std::multimap<int, Link> componentLinks;
+			this->getConnectedGraph(seed, remaining, linksIn, componentPoses, componentLinks);
+			std::map<int, Transform> optimized;
+			if(componentPoses.size() > 1 && !componentLinks.empty())
+			{
+				optimized = this->optimize(seed, componentPoses, componentLinks);
+			}
+			if(optimized.empty())
+			{
+				optimized = componentPoses;
+			}
+			for(std::map<int, Transform>::iterator jter=optimized.begin(); jter!=optimized.end(); ++jter)
+			{
+				nodeGroups.insert(std::make_pair(jter->first, (int)groups.size()));
+				remaining.erase(jter->first);
+			}
+			remaining.erase(seed); // in case the seed is not in the optimized poses
+			groups.push_back(optimized);
+		}
+	}
+
+	// Place the groups rigidly with the links between them, from the root's group
+	std::vector<Transform> alignments(groups.size());
+	UASSERT(uContains(nodeGroups, rootId));
+	const int rootGroup = nodeGroups.at(rootId);
+	alignments[rootGroup] = poses.at(rootId) * groups[rootGroup].at(rootId).inverse();
+	bool added = true;
+	while(added)
+	{
+		added = false;
+		for(std::multimap<int, Link>::const_iterator iter=links.begin(); iter!=links.end(); ++iter)
+		{
+			const Link & link = iter->second;
+			std::map<int, int>::const_iterator from = nodeGroups.find(link.from());
+			std::map<int, int>::const_iterator to = nodeGroups.find(link.to());
+			if(link.transform().isNull() || from == nodeGroups.end() || to == nodeGroups.end() || from->second == to->second)
+			{
+				continue;
+			}
+			if(!alignments[from->second].isNull() && alignments[to->second].isNull())
+			{
+				alignments[to->second] = alignments[from->second] * groups[from->second].at(link.from()) * link.transform() * groups[to->second].at(link.to()).inverse();
+				added = true;
+			}
+			else if(alignments[from->second].isNull() && !alignments[to->second].isNull())
+			{
+				alignments[from->second] = alignments[to->second] * groups[to->second].at(link.to()) * link.transform().inverse() * groups[from->second].at(link.from()).inverse();
+				added = true;
+			}
+		}
+	}
+
+	std::map<int, Transform> guess = poses;
+	int placed = 0;
+	for(std::map<int, Transform>::iterator iter=guess.begin(); iter!=guess.end(); ++iter)
+	{
+		std::map<int, int>::const_iterator group = nodeGroups.find(iter->first);
+		if(iter->first != rootId && group != nodeGroups.end() && !alignments[group->second].isNull())
+		{
+			iter->second = alignments[group->second] * groups[group->second].at(iter->first);
+			++placed;
+		}
+	}
+	// Landmarks from a node observing them
+	for(std::multimap<int, Link>::const_iterator iter=links.begin(); iter!=links.end(); ++iter)
+	{
+		const Link & link = iter->second;
+		if(link.to() < 0 && link.from() > 0 && uContains(guess, link.to()) && uContains(guess, link.from()))
+		{
+			guess.at(link.to()) = guess.at(link.from()) * link.transform();
+		}
+		else if(link.from() < 0 && link.to() > 0 && uContains(guess, link.from()) && uContains(guess, link.to()))
+		{
+			guess.at(link.from()) = guess.at(link.to()) * link.transform().inverse();
+		}
+	}
+	UINFO("Initial guess per session: %d groups (sessions or their disconnected parts), %d/%d poses placed (%fs)",
+			(int)groups.size(), placed, (int)poses.size()-1, timer.ticks());
+	return guess;
 }
 
 std::map<int, Transform> Optimizer::optimize(

@@ -1,0 +1,76 @@
+name: ThreadSanitizer
+
+# Builds the utilite tests (threads, events, logger, mutexes) with
+# -fsanitize=thread and runs them, so that a data race or a lock-order
+# inversion fails the job even when the tests themselves pass. A race rarely
+# shows up as a wrong value on x86, so the plain test jobs cannot catch it.
+#
+# Not a required check: it only runs when utilite or this setup changes.
+on:
+  push:
+    branches:
+      - master
+    paths: &tsan_paths
+      - 'utilite/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/tsan.yml'
+      - '.github/tsan/**'
+  pull_request:
+    branches:
+      - '**'
+    paths: *tsan_paths
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  tsan:
+    name: ThreadSanitizer (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # OpenCV and PCL are required to configure the project, even though only
+      # utilite is built.
+      - name: Install Linux dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopencv-dev libpcl-dev cmake ninja-build libgtest-dev
+
+      - name: Configure CMake
+        run: |
+          tsan="-fsanitize=thread -fno-omit-frame-pointer"
+          cmake -B ${{github.workspace}}/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_FLAGS="$tsan" \
+            -DCMAKE_CXX_FLAGS="$tsan" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" \
+            -DWITH_QT=OFF \
+            -DBUILD_PERF_TESTS=OFF
+
+      - name: Build the utilite tests
+        run: |
+          targets=$(grep -o 'add_executable(test_[A-Za-z0-9_]*' utilite/test/CMakeLists.txt | sed 's/add_executable(//')
+          cmake --build ${{github.workspace}}/build --target $targets
+
+      - name: Test
+        # ctest from utilite/test runs only the tests registered there.
+        working-directory: ${{github.workspace}}/build/utilite/test
+        env:
+          # halt_on_error=0: report every warning of a test, not only the first.
+          # A test with a warning still exits with 66 and fails.
+          TSAN_OPTIONS: "halt_on_error=0 second_deadlock_stack=1 suppressions=${{github.workspace}}/.github/tsan/suppressions.txt"
+        run: |
+          # TSan cannot map its shadow memory with the 32 bits of mmap
+          # randomization of recent runner kernels ("unexpected memory mapping").
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          ctest --output-on-failure -j$(nproc)
