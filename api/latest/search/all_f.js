@@ -2,7 +2,7 @@ var searchData=
 [
   ['main_20classes_0',['The main classes',['../index.html#autotoc_md4',1,'']]],
   ['mainloop_1',['mainloop',['../classrtabmap_1_1CompressionThread.html#a4948c2a9c84ee4e15699f08c2d4bac22',1,'rtabmap::CompressionThread::mainLoop()'],['../classUEventDispatcher.html#ad1aa4dc2ee29a9bfe5ee0422ad1c97f0',1,'UEventDispatcher::mainLoop()'],['../classUEventsManager.html#a7eec8b7a675e7093064f147a9f62bfb9',1,'UEventsManager::mainLoop()']]],
-  ['makedir_2',['makeDir',['../classUDirectory.html#a8d84cde6736b614a4396f16113f4d365',1,'UDirectory']]],
+  ['makedir_2',['makeDir',['../classUDirectory.html#a4f42324359b693ff7718d0354e450ff2',1,'UDirectory']]],
   ['management_3',['Memory management',['../index.html#autotoc_md2',1,'']]],
   ['map_4',['Working with a map',['../tools.html#autotoc_md5',1,'']]],
   ['map_20c_20api_5',['RTAB-Map C++ API',['../index.html',1,'']]],

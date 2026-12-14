@@ -33,7 +33,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.4</span>
+   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.5</span>
    </div>
    <div id="projectbrief">Real-Time Appearance-Based Mapping</div>
   </td>
@@ -141,8 +141,8 @@ Static Public Member Functions</h2></td></tr>
 <tr class="separator:a0177e6f7286fc63c48fe2629e6ba5b34"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a30b3c4e8f81892e5ea04bdab3beba900" id="r_a30b3c4e8f81892e5ea04bdab3beba900"><td class="memItemLeft" align="right" valign="top">static std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classUDirectory.html#a30b3c4e8f81892e5ea04bdab3beba900">currentDir</a> (bool trailingSeparator=false)</td></tr>
 <tr class="separator:a30b3c4e8f81892e5ea04bdab3beba900"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a8d84cde6736b614a4396f16113f4d365" id="r_a8d84cde6736b614a4396f16113f4d365"><td class="memItemLeft" align="right" valign="top">static bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classUDirectory.html#a8d84cde6736b614a4396f16113f4d365">makeDir</a> (const std::string &amp;dirPath)</td></tr>
-<tr class="separator:a8d84cde6736b614a4396f16113f4d365"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4f42324359b693ff7718d0354e450ff2" id="r_a4f42324359b693ff7718d0354e450ff2"><td class="memItemLeft" align="right" valign="top">static bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classUDirectory.html#a4f42324359b693ff7718d0354e450ff2">makeDir</a> (const std::string &amp;dirPath, bool createParents=false)</td></tr>
+<tr class="separator:a4f42324359b693ff7718d0354e450ff2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a78d8896627c8675a19b0c6fe6d9e274a" id="r_a78d8896627c8675a19b0c6fe6d9e274a"><td class="memItemLeft" align="right" valign="top">static bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classUDirectory.html#a78d8896627c8675a19b0c6fe6d9e274a">removeDir</a> (const std::string &amp;dirPath)</td></tr>
 <tr class="separator:a78d8896627c8675a19b0c6fe6d9e274a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3338b47405f65f25a4256e0ea86bff07" id="r_a3338b47405f65f25a4256e0ea86bff07"><td class="memItemLeft" align="right" valign="top">static std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classUDirectory.html#a3338b47405f65f25a4256e0ea86bff07">homeDir</a> ()</td></tr>
@@ -293,8 +293,8 @@ Static Public Member Functions</h2></td></tr>
 
 </div>
 </div>
-<a id="a8d84cde6736b614a4396f16113f4d365" name="a8d84cde6736b614a4396f16113f4d365"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a8d84cde6736b614a4396f16113f4d365">&#9670;&#160;</a></span>makeDir()</h2>
+<a id="a4f42324359b693ff7718d0354e450ff2" name="a4f42324359b693ff7718d0354e450ff2"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a4f42324359b693ff7718d0354e450ff2">&#9670;&#160;</a></span>makeDir()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -306,8 +306,18 @@ Static Public Member Functions</h2></td></tr>
           <td class="memname">static bool UDirectory::makeDir </td>
           <td>(</td>
           <td class="paramtype">const std::string &amp;&#160;</td>
-          <td class="paramname"><em>dirPath</em></td><td>)</td>
+          <td class="paramname"><em>dirPath</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
           <td></td>
+          <td class="paramtype">bool&#160;</td>
+          <td class="paramname"><em>createParents</em> = <code>false</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
         </tr>
       </table>
   </td>
@@ -319,6 +329,7 @@ Static Public Member Functions</h2></td></tr>
 <p>Make a directory. </p><dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">dirPath</td><td>the directory path </td></tr>
+    <tr><td class="paramname">createParents</td><td>if true, also make the missing parent directories, and succeed if the directory already exists (as "mkdir -p"). </td></tr>
   </table>
   </dd>
 </dl>
@@ -575,7 +586,7 @@ Static Public Member Functions</h2></td></tr>
 <p>Get all file names. </p><dl class="section see"><dt>See also</dt><dd><a class="el" href="classUDirectory.html">UDirectory()</a> </dd></dl>
 <dl class="section return"><dt>Returns</dt><dd>all the file names in directory matching the set extensions. </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="UDirectory_8h_source.html#l00146">146</a> of file <a class="el" href="UDirectory_8h_source.html">UDirectory.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="UDirectory_8h_source.html#l00148">148</a> of file <a class="el" href="UDirectory_8h_source.html">UDirectory.h</a>.</p>
 
 </div>
 </div>
