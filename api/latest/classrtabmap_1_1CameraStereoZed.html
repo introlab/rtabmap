@@ -151,7 +151,6 @@ Public Member Functions</h2></td></tr>
 <tr class="memdesc:ac57ca4d52b5a0a3c3911ffa4a139564c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Checks if the sensor provides odometry poses.  <br /></td></tr>
 <tr class="separator:ac57ca4d52b5a0a3c3911ffa4a139564c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1fceb3208a256d1023739a60f5931def" id="r_a1fceb3208a256d1023739a60f5931def"><td class="memItemLeft" align="right" valign="top">virtual bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1CameraStereoZed.html#a1fceb3208a256d1023739a60f5931def">getPose</a> (double stamp, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &amp;pose, cv::Mat &amp;covariance, double maxWaitTime=0.0)</td></tr>
-<tr class="memdesc:a1fceb3208a256d1023739a60f5931def"><td class="mdescLeft">&#160;</td><td class="mdescRight">Gets the sensor's pose estimate at a specific timestamp.  <br /></td></tr>
 <tr class="separator:a1fceb3208a256d1023739a60f5931def"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0c4f09b4babc986c19c5ead734e496e6" id="r_a0c4f09b4babc986c19c5ead734e496e6"><td class="memItemLeft" align="right" valign="top"><a id="a0c4f09b4babc986c19c5ead734e496e6" name="a0c4f09b4babc986c19c5ead734e496e6"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>postInterIMUPublic</b> (const <a class="el" href="classrtabmap_1_1IMU.html">IMU</a> &amp;imu, double stamp)</td></tr>
@@ -229,7 +228,7 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>postInterIMU</b> (con
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock">
-<p class="definition">Definition at line <a class="el" href="CameraStereoZed_8h_source.html#l00043">43</a> of file <a class="el" href="CameraStereoZed_8h_source.html">CameraStereoZed.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="CameraStereoZed_8h_source.html#l00045">45</a> of file <a class="el" href="CameraStereoZed_8h_source.html">CameraStereoZed.h</a>.</p>
 </div><h2 class="groupheader">Member Function Documentation</h2>
 <a id="a80088853404d1c4e89b5f29933d7b020" name="a80088853404d1c4e89b5f29933d7b020"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a80088853404d1c4e89b5f29933d7b020">&#9670;&#160;</a></span>init()</h2>
@@ -370,7 +369,7 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>postInterIMU</b> (con
 <p>Some sensors (e.g., visual-inertial cameras) can provide pose estimates directly. This method indicates whether the sensor supports pose queries.</p>
 <dl class="section return"><dt>Returns</dt><dd>True if the sensor provides odometry poses, false otherwise</dd></dl>
 <dl class="section note"><dt>Note</dt><dd>Default implementation returns false. Derived classes should override if they support pose estimation.</dd></dl>
-<dl class="section see"><dt>See also</dt><dd><a class="el" href="classrtabmap_1_1CameraStereoZed.html#a1fceb3208a256d1023739a60f5931def" title="Gets the sensor&#39;s pose estimate at a specific timestamp.">getPose()</a> </dd></dl>
+<dl class="section see"><dt>See also</dt><dd><a class="el" href="classrtabmap_1_1CameraStereoZed.html#a1fceb3208a256d1023739a60f5931def">getPose()</a> </dd></dl>
 
 <p>Reimplemented from <a class="el" href="classrtabmap_1_1SensorCapture.html#aee217767808a9df9c63a27b284461c89">rtabmap::SensorCapture</a>.</p>
 
@@ -421,21 +420,7 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>postInterIMU</b> (con
   </tr>
 </table>
 </div><div class="memdoc">
-
-<p>Gets the sensor's pose estimate at a specific timestamp. </p>
-<p>Queries the sensor for its pose estimate at the given timestamp. This is typically used for sensors that provide visual-inertial odometry or other pose estimation capabilities.</p>
-<dl class="params"><dt>Parameters</dt><dd>
-  <table class="params">
-    <tr><td class="paramdir"></td><td class="paramname">stamp</td><td>Timestamp in seconds for which to query the pose </td></tr>
-    <tr><td class="paramdir">[out]</td><td class="paramname">pose</td><td>Output transform representing the sensor pose </td></tr>
-    <tr><td class="paramdir">[out]</td><td class="paramname">covariance</td><td>Output covariance matrix (6x6) representing twist uncertainty </td></tr>
-    <tr><td class="paramdir"></td><td class="paramname">maxWaitTime</td><td>Maximum time in seconds to wait for pose data (default: 0.06) </td></tr>
-  </table>
-  </dd>
-</dl>
-<dl class="section return"><dt>Returns</dt><dd>True if pose was successfully retrieved, false otherwise</dd></dl>
-<dl class="section note"><dt>Note</dt><dd>Default implementation returns false. Derived classes should override if they support pose estimation.</dd></dl>
-<dl class="section see"><dt>See also</dt><dd><a class="el" href="classrtabmap_1_1CameraStereoZed.html#ac57ca4d52b5a0a3c3911ffa4a139564c" title="Checks if the sensor provides odometry poses.">odomProvided()</a> </dd></dl>
+<p>The pose of every frame grabbed by captureImage() is buffered (last 5 seconds), and the pose at the stamp is interpolated. If the stamp is newer than the last frame, frames are grabbed (without their images) until one is after it: at least one, and for at most maxWaitTime. </p>
 
 <p>Reimplemented from <a class="el" href="classrtabmap_1_1SensorCapture.html#a2f940d75366088bfae0164e1803ffe9a">rtabmap::SensorCapture</a>.</p>
 
