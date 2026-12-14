@@ -355,8 +355,10 @@ void SensorCaptureThread::mainLoop()
 				else
 				{
 					double stampStart = UTimer::now();
+					// Not interrupted when killed (e.g., the GUI paused): the frame is published
+					// anyway (see below), it should be like the others. The wait is bounded by
+					// _poseWaitTime.
 					while(cameraData.stamp() < data.stamp() &&
-						!isKilled() &&
 						UTimer::now() - stampStart < _poseWaitTime &&
 						!cameraData.imageRaw().empty())
 					{

@@ -744,3 +744,75 @@ TEST(SensorCaptureThreadTest, FrameReadWhileKilledIsPosted)
 		EXPECT_EQ(datas[i].id(), (int)i+1) << "a frame was skipped";
 	}
 }
+
+// A camera whose frames are received 50 ms after their stamp (e.g., a ZED's latency),
+// one every 33 ms: the frame received just after a scan is older than it. The image's
+// pixels are the frame's index, to know which frame was published with the scan.
+class LaggingCamera : public Camera
+{
+public:
+	LaggingCamera() : Camera(0) {}
+	virtual bool init(const std::string & = ".", const std::string & = "") { return true; }
+	virtual std::string getSerial() const { return "LAGGING_CAMERA"; }
+	virtual bool isCalibrated() const { return false; }
+	double stampOf(int index) const
+	{
+		UScopeMutex lock(mutex_);
+		return index >= 0 && index < (int)stamps_.size() ? stamps_[index] : 0.0;
+	}
+protected:
+	virtual SensorData captureImage(SensorCaptureInfo * = 0)
+	{
+		uSleep(33);
+		UScopeMutex lock(mutex_);
+		const int index = (int)stamps_.size();
+		stamps_.push_back(UTimer::now() - 0.05);
+		return SensorData(cv::Mat(8, 8, CV_8UC1, cv::Scalar(index % 256)), getNextSeqID(), stamps_.back());
+	}
+private:
+	mutable UMutex mutex_;
+	std::vector<double> stamps_;
+};
+
+// The camera captured after a scan must be newer than it, so that the camera's IMU data
+// up to the scan is received before deskewing: SensorCaptureThread waits for such a
+// frame (up to the pose wait time). Pausing in the GUI kills the thread, and the frame
+// is posted anyway (FrameReadWhileKilledIsPosted): the wait must not be interrupted by
+// the kill, else that frame would have a camera image older than its scan, unlike the
+// others.
+TEST(SensorCaptureThreadTest, CameraWaitNotInterruptedWhenKilled)
+{
+	MockLidar * lidar = new MockLidar(10.0f);
+	lidar->setSerial("MOCK_LIDAR_LAGGING_CAMERA");
+	LaggingCamera * camera = new LaggingCamera();
+	SensorCaptureThread thread(lidar, camera); // waits up to 0.1 s for the camera
+
+	SensorEventCollector collector(lidar->getSerial());
+	UEventsManager::addHandler(&collector);
+	thread.start();
+	// Kill as soon as the scan is captured: during the wait for the camera.
+	UTimer timer;
+	while(lidar->getCaptureCount() == 0 && timer.elapsed() < 2.0)
+	{
+		uSleep(1);
+	}
+	ASSERT_GT(lidar->getCaptureCount(), 0);
+	thread.join(true);
+
+	// events are dispatched asynchronously
+	timer.start();
+	while(timer.elapsed() < 3.0 && collector.size() == 0)
+	{
+		uSleep(5);
+	}
+	UEventsManager::removeHandler(&collector);
+
+	const std::vector<SensorData> datas = collector.snapshot();
+	ASSERT_FALSE(datas.empty());
+	for(const SensorData & data : datas)
+	{
+		ASSERT_FALSE(data.imageRaw().empty());
+		const double cameraStamp = camera->stampOf(data.imageRaw().at<unsigned char>(0, 0));
+		EXPECT_GE(cameraStamp, data.stamp()) << "camera image older than the scan: the wait for the camera was interrupted";
+	}
+}
