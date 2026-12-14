@@ -2989,7 +2989,20 @@ TEST(RtabmapTest, ProcessRejectsBadLoopClosureInLocalizationModeViaOptimizeMaxEr
 // re-optimizing from them after removing it converges to a local minimum: the
 // repair succeeds only when re-optimizing from an initial guess propagated
 // through the remaining links.
-static void runProcessRepairsGraphAfterRepeatedBadLoopClosure(int optimizerStrategy, bool gtsamIncremental = false, bool stiffBadLink = false)
+//
+// With inconsistentNewLoop=true (used with stiffBadLink=true), N15's odometry
+// is shifted by 20 cm from N3's pose, so its new (N15,N3) loop closure is also
+// wrong. The odometry variance is set smaller than the variance of the visual
+// loop closures (~1e-6), so that the optimization error goes on the loop
+// closures, not on the odometry links. The stiff (N8,N2) link keeps the highest
+// error ratio, so the repair is tried. After removing (N8,N2), the max error is
+// then on the new (N15,N3) link, close to (N8,N2). The new link must not be
+// removed by the repair as a collateral of (N8,N2): it would be removed from
+// memory while still being the loop closure hypothesis of N15, which triggered
+// an assert later in Rtabmap::process()
+// (UASSERT(loopIter!=sLoop->getLinks().end()) in 0.23). The repair must be
+// abandoned instead, and the new loop closure rejected.
+static void runProcessRepairsGraphAfterRepeatedBadLoopClosure(int optimizerStrategy, bool gtsamIncremental = false, bool stiffBadLink = false, bool inconsistentNewLoop = false)
 {
 	ParametersMap params = badLoopClosureParams();
 	params[Parameters::kOptimizerStrategy()] = uNumber2Str(optimizerStrategy);
@@ -3008,7 +3021,7 @@ static void runProcessRepairsGraphAfterRepeatedBadLoopClosure(int optimizerStrat
 	params[Parameters::kKpTfIdfLikelihoodUsed()] = "false";
 	Rtabmap rtabmap;
 	rtabmap.init(params);
-	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.01;
+	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * (inconsistentNewLoop ? 1e-7 : 0.01);
 	const int kMatchSlot = 30;
 
 	// N1, N2: unique features. N2 will be one end of the bad link.
@@ -3081,7 +3094,7 @@ static void runProcessRepairsGraphAfterRepeatedBadLoopClosure(int optimizerStrat
 		auto itTo = s.find(Statistics::kLoopOptimization_max_error_to_id());
 		ASSERT_NE(itFrom, s.end());
 		ASSERT_NE(itTo, s.end());
-		if(stiffBadLink)
+		if(stiffBadLink && !inconsistentNewLoop)
 		{
 			// The max-error edge is a neighbor link next to the planted link
 			EXPECT_EQ(std::abs(int(itFrom->second) - int(itTo->second)), 1)
@@ -3091,6 +3104,8 @@ static void runProcessRepairsGraphAfterRepeatedBadLoopClosure(int optimizerStrat
 		{
 			// The max-error edge must be the planted (N8,N2) loop so the second
 			// iteration sees the same edge -> _lastRejectedLoopClosureIds matches.
+			// With inconsistentNewLoop, the odometry links are stiffer than the
+			// stiff planted link, which then gets the error.
 			EXPECT_EQ(int(itFrom->second), 2);
 			EXPECT_EQ(int(itTo->second), 8);
 		}
@@ -3102,7 +3117,29 @@ static void runProcessRepairsGraphAfterRepeatedBadLoopClosure(int optimizerStrat
 	// N15: second kMatchSlot query -> (N15,N3) loop attempt. Same dominant
 	// max-error edge (N8,N2), same _lastRejectedLoopClosureIds -> repair fires.
 	ASSERT_TRUE(rtabmap.process(makeFeaturesData(15, /*featSlot=*/kMatchSlot),
-			Transform(2.0f, 0, 0, 0, 0, 0), cov));
+			Transform(inconsistentNewLoop ? 2.2f : 2.0f, 0, 0, 0, 0, 0), cov));
+
+	if(inconsistentNewLoop)
+	{
+		// Repair abandoned: nothing removed, the new loop closure is rejected
+		// and the bad (N8,N2) link is still there.
+		const auto & stats = rtabmap.getStatistics().data();
+		auto itRemoved = stats.find(Statistics::kLoopOptimization_max_error_removed_count());
+		ASSERT_NE(itRemoved, stats.end());
+		EXPECT_EQ(itRemoved->second, 0.0f);
+		auto itRej = stats.find(Statistics::kLoopRejectedHypothesis());
+		ASSERT_NE(itRej, stats.end());
+		EXPECT_FLOAT_EQ(itRej->second, 1.0f);
+		EXPECT_EQ(rtabmap.getLoopClosureId(), 0);
+		const Signature * sN15 = rtabmap.getMemory()->getSignature(15);
+		ASSERT_NE(sN15, nullptr);
+		EXPECT_EQ(sN15->getLinks().count(3), 0u) << "(N15,N3) must be rejected";
+		const Signature * sN8 = rtabmap.getMemory()->getSignature(8);
+		ASSERT_NE(sN8, nullptr);
+		EXPECT_EQ(sN8->getLinks().count(2), 1u) << "(N8,N2) must not be removed";
+		rtabmap.close(false);
+		return;
+	}
 
 	// Verify repair fired: kLoop/Optimization_max_error_removed_* are only
 	// populated when repairGraph() actually removed at least one link.
@@ -3175,6 +3212,24 @@ TEST(RtabmapTest, ProcessRepairsGraphAfterRepeatedStiffBadLoopClosureGTSAM)
 		GTEST_SKIP() << "GTSAM optimizer not available in this build";
 	}
 	runProcessRepairsGraphAfterRepeatedBadLoopClosure(Optimizer::kTypeGTSAM, false, /*stiffBadLink=*/true);
+}
+
+TEST(RtabmapTest, ProcessRepairDoesNotRemoveNewLoopClosureG2O)
+{
+	if(!Optimizer::isAvailable(Optimizer::kTypeG2O))
+	{
+		GTEST_SKIP() << "g2o optimizer not available in this build";
+	}
+	runProcessRepairsGraphAfterRepeatedBadLoopClosure(Optimizer::kTypeG2O, false, /*stiffBadLink=*/true, /*inconsistentNewLoop=*/true);
+}
+
+TEST(RtabmapTest, ProcessRepairDoesNotRemoveNewLoopClosureGTSAM)
+{
+	if(!Optimizer::isAvailable(Optimizer::kTypeGTSAM))
+	{
+		GTEST_SKIP() << "GTSAM optimizer not available in this build";
+	}
+	runProcessRepairsGraphAfterRepeatedBadLoopClosure(Optimizer::kTypeGTSAM, false, /*stiffBadLink=*/true, /*inconsistentNewLoop=*/true);
 }
 
 // ---------------------------------------------------------------------------
