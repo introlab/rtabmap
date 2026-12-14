@@ -30,6 +30,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "rtabmap/core/StereoCameraModel.h"
 #include "rtabmap/core/camera/CameraVideo.h"
 #include "rtabmap/core/Version.h"
+#include "rtabmap/utilite/UMutex.h"
+#include <map>
 
 namespace sl
 {
@@ -76,6 +78,12 @@ public:
 	virtual bool isCalibrated() const;
 	virtual std::string getSerial() const;
 	virtual bool odomProvided() const;
+	/**
+	 * The pose of every frame grabbed by captureImage() is buffered (last 5 seconds), and the
+	 * pose at the stamp is interpolated. If the stamp is newer than the last frame, frames
+	 * are grabbed (without their images) until one is after it: at least one, and for at most
+	 * maxWaitTime.
+	 */
 	virtual bool getPose(double stamp, Transform & pose, cv::Mat & covariance, double maxWaitTime = 0.0);
 
 	void postInterIMUPublic(const IMU & imu, double stamp);
@@ -95,6 +103,10 @@ protected:
 
 private:
 #ifdef RTABMAP_ZED
+	// Grabs a frame, adds its pose to the buffer and, if retrieve, returns its images
+	// (and its pose in info).
+	SensorData grabFrame(SensorCaptureInfo * info, bool retrieve);
+
 	sl::Camera * zed_;
 	StereoCameraModel stereoModel_;
 	Transform imuLocalTransform_;
@@ -112,6 +124,10 @@ private:
 	bool force3DoF_;
 	bool rightGrayScale_;
 	ZedIMUThread * imuPublishingThread_;
+	bool lostSinceLastFrame_;
+	bool lastGrabSucceeded_;
+	UMutex poseMutex_;
+	std::map<double, std::pair<Transform, float> > poseBuffer_; // stamp: pose, variance
 #endif
 };
 

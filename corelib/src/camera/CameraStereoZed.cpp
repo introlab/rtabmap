@@ -30,6 +30,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/utilite/UThread.h>
 #include <rtabmap/utilite/UConversion.h>
 #include <rtabmap/utilite/UMath.h>
+#include <rtabmap/utilite/UMutex.h>
 
 #ifdef RTABMAP_ZED
 #include <sl/Camera.hpp>
@@ -348,7 +349,9 @@ CameraStereoZed::CameraStereoZed(
 	computeOdometry_(computeOdometry),
 	lost_(true),
 	force3DoF_(odomForce3DoF),
-	imuPublishingThread_(0)
+	imuPublishingThread_(0),
+	lostSinceLastFrame_(false),
+	lastGrabSucceeded_(false)
 #endif
 {
 	UDEBUG("");
@@ -413,7 +416,9 @@ CameraStereoZed::CameraStereoZed(
 	computeOdometry_(computeOdometry),
 	lost_(true),
 	force3DoF_(odomForce3DoF),
-	imuPublishingThread_(0)
+	imuPublishingThread_(0),
+	lostSinceLastFrame_(false),
+	lastGrabSucceeded_(false)
 #endif
 {
 	UDEBUG("");
@@ -491,6 +496,11 @@ bool CameraStereoZed::init(const std::string & calibrationFolder, const std::str
 		delete imuPublishingThread_;
 		imuPublishingThread_=0;
 	}
+	poseMutex_.lock();
+	poseBuffer_.clear();
+	poseMutex_.unlock();
+	lostSinceLastFrame_ = false;
+	lastGrabSucceeded_ = false;
 	if(zed_)
 	{
 		delete zed_;
@@ -728,83 +738,89 @@ bool CameraStereoZed::odomProvided() const
 bool CameraStereoZed::getPose(double stamp, Transform & pose, cv::Mat & covariance, double maxWaitTime)
 {
 #ifdef RTABMAP_ZED
-
-	if (computeOdometry_ && zed_)
+	if (!computeOdometry_ || !zed_)
 	{
-		sl::Pose p;
+		return false;
+	}
 
-#if ZED_SDK_MAJOR_VERSION < 3
-		if(!zed_->grab())
+	// The pose of every frame grabbed by captureImage() is buffered: interpolate the one at
+	// the stamp. If it is newer than the last frame (e.g., the end of a lidar scan when the
+	// camera is captured after it, see SensorCaptureThread), grab frames (without retrieving
+	// their images) until one is after it, at least one and for at most maxWaitTime.
+	UTimer timer;
+	poseMutex_.lock();
+	int grabs = 0;
+	while((poseBuffer_.empty() || poseBuffer_.rbegin()->first < stamp) && (grabs == 0 || timer.elapsed() < maxWaitTime))
+	{
+		poseMutex_.unlock();
+		grabFrame(0, false);
+		++grabs;
+		poseMutex_.lock();
+		if(!lastGrabSucceeded_)
 		{
-			return false;
+			break;
 		}
-		sl::TRACKING_STATE tracking_state = zed_->getPosition(p);
-		if (tracking_state == sl::TRACKING_STATE_OK)
-#else
-		if(zed_->grab()!=sl::ERROR_CODE::SUCCESS)
+	}
+	bool found = false;
+	if(poseBuffer_.empty())
+	{
+		UWARN("No ZED pose received yet (stamp=%f).", stamp);
+	}
+	else if(poseBuffer_.rbegin()->first < stamp)
+	{
+		UWARN("Could not find ZED poses to interpolate at stamp %f after grabbing %d frame(s) in %f s (last is %f).",
+				stamp, grabs, timer.elapsed(), poseBuffer_.rbegin()->first);
+	}
+	else if(stamp < poseBuffer_.begin()->first)
+	{
+		UWARN("Could not find ZED poses to interpolate at stamp %f (earliest is %f). Are sensors synchronized?",
+				stamp, poseBuffer_.begin()->first);
+	}
+	else
+	{
+		std::map<double, std::pair<Transform, float> >::const_iterator iterB = poseBuffer_.lower_bound(stamp);
+		if(iterB->first == stamp || iterB == poseBuffer_.begin())
 		{
-			return false;
-		}
-		 sl::POSITIONAL_TRACKING_STATE tracking_state = zed_->getPosition(p);
-		if (tracking_state == sl::POSITIONAL_TRACKING_STATE::OK)
-#endif
-		{
-			int trackingConfidence = p.pose_confidence;
-			// FIXME What does pose_confidence == -1 mean?
-			if (trackingConfidence>0)
-			{
-				pose = zedPoseToTransform(p);
-				if (!pose.isNull())
-				{
-					//transform from:
-					// x->right, y->down, z->forward
-					//to:
-					// x->forward, y->left, z->up
-					pose = this->getLocalTransform() * pose * this->getLocalTransform().inverse();
-					if(force3DoF_)
-					{
-						pose = pose.to3DoF();
-					}
-					if (lost_)
-					{
-						covariance = cv::Mat::eye(6, 6, CV_64FC1) * 9999.0f; // don't know transform with previous pose
-						lost_ = false;
-						UDEBUG("Init %s (var=%f)", pose.prettyPrint().c_str(), 9999.0f);
-					}
-					else
-					{
-						covariance = cv::Mat::eye(6, 6, CV_64FC1) * 1.0f / float(trackingConfidence);
-						UDEBUG("Run %s (var=%f)", pose.prettyPrint().c_str(), 1.0f / float(trackingConfidence));
-					}
-					return true;
-				}
-				else
-				{
-					covariance = cv::Mat::eye(6, 6, CV_64FC1) * 9999.0f; // lost
-					lost_ = true;
-					UWARN("ZED lost! (trackingConfidence=%d)", trackingConfidence);
-				}
-			}
-			else
-			{
-				covariance = cv::Mat::eye(6, 6, CV_64FC1) * 9999.0f; // lost
-				lost_ = true;
-				UWARN("ZED lost! (trackingConfidence=%d)", trackingConfidence);
-			}
+			pose = iterB->second.first;
+			covariance = cv::Mat::eye(6, 6, CV_64FC1) * iterB->second.second;
 		}
 		else
 		{
-			UWARN("Tracking not ok: state=\"%s\"", toString(tracking_state).c_str());
+			std::map<double, std::pair<Transform, float> >::const_iterator iterA = iterB;
+			--iterA;
+			pose = iterA->second.first.interpolate((stamp-iterA->first) / (iterB->first-iterA->first), iterB->second.first);
+			covariance = cv::Mat::eye(6, 6, CV_64FC1) * std::max(iterA->second.second, iterB->second.second);
 		}
+		UDEBUG("Pose at %f: %s (var=%f, last pose at %f, %d frame(s) grabbed in %f s)",
+				stamp, pose.prettyPrint().c_str(), covariance.at<double>(0,0), poseBuffer_.rbegin()->first, grabs, timer.elapsed());
+		found = true;
 	}
-#endif
+	poseMutex_.unlock();
+	return found;
+#else
 	return false;
+#endif
 }
 
 SensorData CameraStereoZed::captureImage(SensorCaptureInfo * info)
 {
 	SensorData data;
 #ifdef RTABMAP_ZED
+	if(zed_)
+	{
+		data = grabFrame(info, true);
+	}
+#else
+	UERROR("CameraStereoZED: RTAB-Map is not built with ZED sdk support!");
+#endif
+	return data;
+}
+
+#ifdef RTABMAP_ZED
+SensorData CameraStereoZed::grabFrame(SensorCaptureInfo * info, bool retrieve)
+{
+	SensorData data;
+	lastGrabSucceeded_ = false;
 #if ZED_SDK_MAJOR_VERSION < 3
 	sl::RuntimeParameters rparam((sl::SENSING_MODE)sensingMode_, quality_ > 0, quality_ > 0, sl::REFERENCE_FRAME_CAMERA);
 #elif ZED_SDK_MAJOR_VERSION < 4
@@ -824,6 +840,7 @@ SensorData CameraStereoZed::captureImage(SensorCaptureInfo * info)
 			uSleep(10);
 			res = zed_->grab(rparam);
 		}
+		const double stamp = UTimer::now();
 
         if(res==sl::SUCCESS)
 #else
@@ -853,10 +870,93 @@ SensorData CameraStereoZed::captureImage(SensorCaptureInfo * info)
 			UWARN("No valid IMU received within 2 sec; ignoring IMU for the rest of this session.");
 			imuLocalTransform_.setNull();
 		}
+		const double stamp = double(timestamp.getNanoseconds())/10e8;
 
         if(res==sl::ERROR_CODE::SUCCESS)
 #endif
 		{
+			lastGrabSucceeded_ = true;
+
+			// The pose of every grabbed frame goes in the buffer (for getPose()).
+			Transform odomPose;
+			cv::Mat odomCovariance;
+			if (computeOdometry_)
+			{
+				sl::Pose pose;
+#if ZED_SDK_MAJOR_VERSION < 3
+				sl::TRACKING_STATE tracking_state = zed_->getPosition(pose);
+				if (tracking_state == sl::TRACKING_STATE_OK)
+#else
+                sl::POSITIONAL_TRACKING_STATE tracking_state = zed_->getPosition(pose);
+                if (tracking_state == sl::POSITIONAL_TRACKING_STATE::OK)
+#endif
+				{
+					int trackingConfidence = pose.pose_confidence;
+					// FIXME What does pose_confidence == -1 mean?
+					odomPose = zedPoseToTransform(pose);
+					if (!odomPose.isNull())
+					{
+#if ZED_SDK_MAJOR_VERSION >=3
+						if(pose.timestamp != timestamp)
+						{
+							UWARN("Pose retrieve doesn't have same stamp (%ld) than grabbed image (%ld)", (long)pose.timestamp, (long)timestamp);
+						}
+#endif
+
+						//transform from:
+						// x->right, y->down, z->forward
+						//to:
+						// x->forward, y->left, z->up
+						odomPose = this->getLocalTransform() * odomPose * this->getLocalTransform().inverse();
+						if(force3DoF_)
+						{
+							odomPose = odomPose.to3DoF();
+						}
+						if (lost_)
+						{
+							odomCovariance = cv::Mat::eye(6, 6, CV_64FC1) * 9999.0f; // don't know transform with previous pose
+							lost_ = false;
+							lostSinceLastFrame_ = true;
+							UDEBUG("Init %s (var=%f)", odomPose.prettyPrint().c_str(), 9999.0f);
+						}
+						else if(trackingConfidence==0)
+						{
+							odomCovariance = cv::Mat::eye(6, 6, CV_64FC1) * 9999.0f; // lost
+							lost_ = true;
+							lostSinceLastFrame_ = true;
+							UWARN("ZED lost! (trackingConfidence=%d)", trackingConfidence);
+						}
+						else
+						{
+							odomCovariance = cv::Mat::eye(6, 6, CV_64FC1) * 1.0f / float(trackingConfidence);
+						}
+
+						UScopeMutex lock(poseMutex_);
+						poseBuffer_.insert(poseBuffer_.end(), std::make_pair(stamp, std::make_pair(odomPose, (float)odomCovariance.at<double>(0,0))));
+						// Keep the last 5 seconds
+						while(poseBuffer_.size() > 2 && poseBuffer_.begin()->first < stamp - 5.0)
+						{
+							poseBuffer_.erase(poseBuffer_.begin());
+						}
+					}
+					else
+					{
+						lost_ = true;
+						lostSinceLastFrame_ = true;
+						UWARN("ZED lost! (trackingConfidence=%d)", trackingConfidence);
+					}
+				}
+				else
+				{
+					UWARN("Tracking not ok: state=\"%s\"", toString(tracking_state).c_str());
+				}
+			}
+
+			if(!retrieve)
+			{
+				return data;
+			}
+
 			// get left image
 			sl::Mat tmp;
 #if ZED_SDK_MAJOR_VERSION < 3
@@ -880,11 +980,7 @@ SensorData CameraStereoZed::captureImage(SensorCaptureInfo * info)
                 zed_->retrieveMeasure(tmp,sl::MEASURE::DEPTH);
 #endif
 				slMat2cvMat(tmp).copyTo(depth);
-#if ZED_SDK_MAJOR_VERSION < 3
-				data = SensorData(left, depth, stereoModel_.left(), this->getNextSeqID(), UTimer::now());
-#else
-				data = SensorData(left, depth, stereoModel_.left(), this->getNextSeqID(), double(timestamp.getNanoseconds())/10e8);
-#endif
+				data = SensorData(left, depth, stereoModel_.left(), this->getNextSeqID(), stamp);
 			}
 			else
 			{
@@ -900,11 +996,7 @@ SensorData CameraStereoZed::captureImage(SensorCaptureInfo * info)
 					cv::cvtColor(rgbaRight, right, cv::COLOR_BGRA2GRAY);
 				else
 					cv::cvtColor(rgbaRight, right, cv::COLOR_BGRA2BGR);
-#if ZED_SDK_MAJOR_VERSION < 3
-				data = SensorData(left, right, stereoModel_, this->getNextSeqID(), UTimer::now());
-#else
-				data = SensorData(left, right, stereoModel_, this->getNextSeqID(), double(timestamp.getNanoseconds())/10e8);
-#endif
+				data = SensorData(left, right, stereoModel_, this->getNextSeqID(), stamp);
 			}
 
 			if(imuPublishingThread_ == 0 && !imuLocalTransform_.isNull())
@@ -924,68 +1016,15 @@ SensorData CameraStereoZed::captureImage(SensorCaptureInfo * info)
 				}
 			}
 
-			if (computeOdometry_ && info)
+			if (info && !odomPose.isNull())
 			{
-				sl::Pose pose;
-#if ZED_SDK_MAJOR_VERSION < 3
-				sl::TRACKING_STATE tracking_state = zed_->getPosition(pose);
-				if (tracking_state == sl::TRACKING_STATE_OK)
-#else
-                sl::POSITIONAL_TRACKING_STATE tracking_state = zed_->getPosition(pose);
-                if (tracking_state == sl::POSITIONAL_TRACKING_STATE::OK)
-#endif
-				{
-					int trackingConfidence = pose.pose_confidence;
-					// FIXME What does pose_confidence == -1 mean?
-					info->odomPose = zedPoseToTransform(pose);
-					if (!info->odomPose.isNull())
-					{
-#if ZED_SDK_MAJOR_VERSION >=3
-						if(pose.timestamp != timestamp)
-						{
-							UWARN("Pose retrieve doesn't have same stamp (%ld) than grabbed image (%ld)", (long)pose.timestamp, (long)timestamp);
-						}
-#endif
-
-						//transform from:
-						// x->right, y->down, z->forward
-						//to:
-						// x->forward, y->left, z->up
-						info->odomPose = this->getLocalTransform() * info->odomPose * this->getLocalTransform().inverse();
-						if(force3DoF_)
-						{
-							info->odomPose = info->odomPose.to3DoF();
-						}
-						if (lost_)
-						{
-							info->odomCovariance = cv::Mat::eye(6, 6, CV_64FC1) * 9999.0f; // don't know transform with previous pose
-							lost_ = false;
-							UDEBUG("Init %s (var=%f)", info->odomPose.prettyPrint().c_str(), 9999.0f);
-						}
-						else if(trackingConfidence==0)
-						{
-							info->odomCovariance = cv::Mat::eye(6, 6, CV_64FC1) * 9999.0f; // lost
-							lost_ = true;
-							UWARN("ZED lost! (trackingConfidence=%d)", trackingConfidence);
-						}
-						else
-						{
-							info->odomCovariance = cv::Mat::eye(6, 6, CV_64FC1) * 1.0f / float(trackingConfidence);
-							UDEBUG("Run %s (var=%f)", info->odomPose.prettyPrint().c_str(), 1.0f / float(trackingConfidence));
-						}
-					}
-					else
-					{
-						info->odomCovariance = cv::Mat::eye(6, 6, CV_64FC1) * 9999.0f; // lost
-						lost_ = true;
-						UWARN("ZED lost! (trackingConfidence=%d)", trackingConfidence);
-					}
-				}
-				else
-				{
-					UWARN("Tracking not ok: state=\"%s\"", toString(tracking_state).c_str());
-				}
+				info->odomPose = odomPose;
+				// Lost since the previous frame returned (frames grabbed by getPose() are
+				// not returned): don't know the transform with its pose.
+				info->odomCovariance = lostSinceLastFrame_ ? cv::Mat::eye(6, 6, CV_64FC1) * 9999.0f : odomCovariance;
+				UDEBUG("Run %s (var=%f)", info->odomPose.prettyPrint().c_str(), info->odomCovariance.at<double>(0,0));
 			}
+			lostSinceLastFrame_ = false;
 		}
 		else if(src_ == CameraVideo::kUsbDevice)
 		{
@@ -1000,11 +1039,9 @@ SensorData CameraStereoZed::captureImage(SensorCaptureInfo * info)
 			UWARN("CameraStereoZed: end of stream is reached!");
 		}
 	}
-#else
-	UERROR("CameraStereoZED: RTAB-Map is not built with ZED sdk support!");
-#endif
 	return data;
 }
+#endif
 
 void CameraStereoZed::postInterIMUPublic(const IMU & imu, double stamp)
 {
