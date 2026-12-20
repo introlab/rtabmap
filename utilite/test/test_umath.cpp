@@ -204,6 +204,16 @@ TEST(UMathTest, UMeanSquaredError)
     EXPECT_NEAR(mse2, 0.01f, 0.001f);
 }
 
+TEST(UMathTest, UMeanSquaredErrorEmptyInputs)
+{
+    const float sample = 1.0f;
+    EXPECT_FLOAT_EQ(uMeanSquaredError(&sample, 0, &sample, 0), -1.0f);
+
+    std::vector<float> samples;
+    samples.reserve(1);
+    EXPECT_FLOAT_EQ(uMeanSquaredError(samples, samples), -1.0f);
+}
+
 TEST(UMathTest, UVariance)
 {
     float arr[] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
