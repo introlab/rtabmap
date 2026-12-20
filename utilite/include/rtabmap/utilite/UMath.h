@@ -926,10 +926,14 @@ inline T uXMatch(const std::vector<T> & vA, const std::vector<T> & vB, unsigned 
  */
 inline std::vector<float> uHamming(unsigned int L)
 {
+	if(L < 2)
+	{
+		return std::vector<float>(L, 1.0f);
+	}
 	std::vector<float> w(L);
 	unsigned int N = L-1;
 	float pi = 3.14159265f;
-	for(unsigned int n=0; n<N; ++n)
+	for(unsigned int n=0; n<L; ++n)
 	{
 		w[n] = 0.54f-0.46f*std::cos(2.0f*pi*float(n)/float(N));
 	}
