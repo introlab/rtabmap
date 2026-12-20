@@ -275,8 +275,8 @@ def render(params, source_name):
                % len(params))
     out.append('`%s`; the same keys are used by rtabmap::Rtabmap and rtabmap::Odometry, by the'
                % source_name)
-    out.append('applications, by the `--Param Group/Name value` command-line arguments of the')
-    out.append('tools and by the ROS wrappers, so a setting found here applies everywhere.')
+    out.append('applications and by the ROS wrappers. In command-line tools that accept parameter')
+    out.append('overrides, use `--Group/Name value`, for example `--Mem/STMSize 20`.')
     out.append('')
     out.append('~~~{.cpp}')
     out.append('rtabmap::ParametersMap parameters;')

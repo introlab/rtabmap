@@ -6,8 +6,9 @@ built on the same API these pages document, so each one is also a worked example
 of it -- and the quickest way to inspect, replay or convert a map without
 writing code.
 
-All of them take the `--Param Group/Name value` arguments described in the
-@ref parameters "Parameter reference", and print their options with `--help`.
+Tools such as `rtabmap-console` accept overrides from the @ref parameters "Parameter reference" in the form `--Group/Name value`, for example `--Mem/STMSize 20`.
+
+Usage instructions vary by tool. Run `rtabmap-reprocess --help` to list its options, or run `rtabmap-info` without arguments to see its usage.
 
 Working with a map
 ------------------
