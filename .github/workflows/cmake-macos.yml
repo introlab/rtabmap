@@ -59,27 +59,17 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        build_name: [macos-sequoia-apple-silicon, macos-tahoe-apple-silicon, macos-tahoe-apple-silicon-cv5]
+        build_name: [macos-sequoia-apple-silicon, macos-tahoe-apple-silicon]
         include:
         # macos-sequoia-intel temporarily disabled. Had some g2o optimizer issues.
         #- build_name: macos-sequoia-intel
         #  os: macos-15-intel
-        #  cv: opencv@4
         - build_name: macos-sequoia-apple-silicon
           os: macos-15
-          cv: opencv@4
         # - build_name: macos-tahoe-intel
         #   os: macos-26-intel
-        #   cv: opencv@4
         - build_name: macos-tahoe-apple-silicon
           os: macos-26
-          cv: opencv@4
-        # - build_name: macos-tahoe-intel-cv5
-        #   os: macos-26-intel
-        #   cv: opencv
-        - build_name: macos-tahoe-apple-silicon-cv5
-          os: macos-26
-          cv: opencv
     steps:
     - uses: actions/checkout@v4
 
@@ -101,7 +91,7 @@ jobs:
     - name: Install Brew Dependencies
       run: |
         # Update brew and install from Brewfile if present, or specific packages
-        brew install pcl octomap pdal yaml-cpp librealsense libfreenect libusb zlib libomp suite-sparse ceres-solver googletest ${{ matrix.cv }}
+        brew install pcl octomap pdal yaml-cpp librealsense libfreenect libusb zlib libomp suite-sparse ceres-solver googletest opencv
 
     - name: Install Source Dependencies
       # Build (and per-dependency cache) the source-only deps not available from
