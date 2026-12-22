@@ -269,14 +269,23 @@ TEST(UMathTest, ULocalMaxima)
 
 TEST(UMathTest, UHamming)
 {
+    EXPECT_EQ(uHamming(1), std::vector<float>{1.0f});
+
     std::vector<float> window = uHamming(10);
-    EXPECT_EQ(window.size(), 10u);
+    ASSERT_EQ(window.size(), 10u);
+    EXPECT_NEAR(window.front(), 0.08f, 1e-6f);
+    EXPECT_NEAR(window.back(), window.front(), 1e-6f);
     // Hamming window values should be between 0 and 1
     for(float w : window)
     {
         EXPECT_GE(w, 0.0f);
         EXPECT_LE(w, 1.0f);
     }
+}
+
+TEST(UMathTest, UHammingEmpty)
+{
+    EXPECT_TRUE(uHamming(0).empty());
 }
 
 TEST(UMathTest, UIsInBounds)
