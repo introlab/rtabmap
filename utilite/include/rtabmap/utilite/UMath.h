@@ -461,7 +461,7 @@ template<class T>
 inline T uMeanSquaredError(const T * x, unsigned int sizeX, const T * y, unsigned int sizeY)
 {
 	T sum = 0;
-	if(x && y && sizeX == sizeY)
+	if(x && y && sizeX > 0 && sizeX == sizeY)
 	{
 		for(unsigned int i=0; i<sizeX; ++i)
 		{
