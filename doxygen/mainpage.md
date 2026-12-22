@@ -273,9 +273,7 @@ Configuration
 Every parameter is a string key/value pair in a rtabmap::ParametersMap, declared
 with its default and description in `Parameters.h`
 (for example `Parameters::kMemSTMSize()`, `Parameters::kRGBDLinearUpdate()`).
-The same keys are used by the applications, the ROS wrappers and the
-`--Param value` command-line arguments of the tools, so a setting found here
-applies everywhere.
+The applications and ROS wrappers use the same keys. In command-line tools that accept parameter overrides, use `--Group/Name value`, for example `--Mem/STMSize 20`.
 
 The @ref parameters "Parameter reference" lists all of them, grouped, with
 their type, default value and description.
