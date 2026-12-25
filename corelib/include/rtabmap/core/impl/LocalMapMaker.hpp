@@ -74,11 +74,29 @@ typename pcl::PointCloud<PointT>::Ptr LocalGridMaker::segmentCloud(
 		pcl::IndicesPtr & obstaclesIndices,
 		pcl::IndicesPtr * flatObstacles) const
 {
+	return segmentCloudImpl<PointT>(cloudIn, indicesIn, pose, viewPoint, groundIndices, obstaclesIndices, flatObstacles, 0);
+}
+
+template<typename PointT>
+typename pcl::PointCloud<PointT>::Ptr LocalGridMaker::segmentCloudImpl(
+		const typename pcl::PointCloud<PointT>::Ptr & cloudIn,
+		const pcl::IndicesPtr & indicesIn,
+		const Transform & pose,
+		const cv::Point3f & viewPoint,
+		pcl::IndicesPtr & groundIndices,
+		pcl::IndicesPtr & obstaclesIndices,
+		pcl::IndicesPtr * flatObstacles,
+		pcl::IndicesPtr * aboveObstaclesIndices) const
+{
 	groundIndices.reset(new std::vector<int>);
 	obstaclesIndices.reset(new std::vector<int>);
 	if(flatObstacles)
 	{
 		flatObstacles->reset(new std::vector<int>);
+	}
+	if(aboveObstaclesIndices)
+	{
+		aboveObstaclesIndices->reset(new std::vector<int>);
 	}
 
 	UASSERT(cloudIn.get());
@@ -153,6 +171,15 @@ typename pcl::PointCloud<PointT>::Ptr LocalGridMaker::segmentCloud(
 	// filter ground/obstacles zone
 	if(minGroundHeight_ != 0.0f || maxObstacleHeight_ != 0.0f)
 	{
+		if(aboveObstaclesIndices && maxObstacleHeight_ > 0.0f && indices->size())
+		{
+			// kept for ray tracing
+			*aboveObstaclesIndices = util3d::passThrough(cloud, indices, "z",
+					std::numeric_limits<int>::min(),
+					maxObstacleHeight_,
+					true);
+			UDEBUG("indices above max obstacles height = %d", (int)(*aboveObstaclesIndices)->size());
+		}
 		indices = util3d::passThrough(cloud, indices, "z",
 				minGroundHeight_!=0.0f?minGroundHeight_:std::numeric_limits<int>::min(),
 				maxObstacleHeight_>0.0f?maxObstacleHeight_:std::numeric_limits<int>::max());

@@ -149,6 +149,18 @@ public:
 			cv::Point3f & viewPointInOut) const;
 
 private:
+	/** @brief @ref segmentCloud(), also returning the points above `Grid/MaxObstacleHeight` (for ray tracing). */
+	template<typename PointT>
+	typename pcl::PointCloud<PointT>::Ptr segmentCloudImpl(
+			const typename pcl::PointCloud<PointT>::Ptr & cloud,
+			const pcl::IndicesPtr & indices,
+			const Transform & pose,
+			const cv::Point3f & viewPoint,
+			pcl::IndicesPtr & groundIndices,
+			pcl::IndicesPtr & obstaclesIndices,
+			pcl::IndicesPtr * flatObstacles,
+			pcl::IndicesPtr * aboveObstaclesIndices) const;
+
 	/**
 	 * @brief Radius filters the points closer than @p maxRange, keeping the farther
 	 *        points as-is (in case we want to ray trace empty space beyond max range).

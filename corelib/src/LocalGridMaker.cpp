@@ -427,13 +427,16 @@ void LocalGridMaker::createLocalMap(
 	{
 		pcl::IndicesPtr groundIndices(new std::vector<int>);
 		pcl::IndicesPtr obstaclesIndices(new std::vector<int>);
+		// 2D ray tracing: points above Grid/MaxObstacleHeight are ray traced like ground to clear empty space
+		const bool rayTracing2D = !grid3D_ && rayTracing_;
+		pcl::IndicesPtr aboveObstaclesIndices(new std::vector<int>);
 		cv::Mat groundCloud;
 		cv::Mat obstaclesCloud;
 
 		if(scan.hasRGB() && scan.hasNormals())
 		{
 			pcl::PointCloud<pcl::PointXYZRGBNormal>::Ptr cloud = util3d::laserScanToPointCloudRGBNormal(scan, scan.localTransform());
-			pcl::PointCloud<pcl::PointXYZRGBNormal>::Ptr cloudSegmented = segmentCloud<pcl::PointXYZRGBNormal>(cloud, pcl::IndicesPtr(new std::vector<int>), pose, viewPointInOut, groundIndices, obstaclesIndices);
+			pcl::PointCloud<pcl::PointXYZRGBNormal>::Ptr cloudSegmented = segmentCloudImpl<pcl::PointXYZRGBNormal>(cloud, pcl::IndicesPtr(new std::vector<int>), pose, viewPointInOut, groundIndices, obstaclesIndices, 0, rayTracing2D?&aboveObstaclesIndices:0);
 			UDEBUG("groundIndices=%d, obstaclesIndices=%d", (int)groundIndices->size(), (int)obstaclesIndices->size());
 			if(grid3D_)
 			{
@@ -442,13 +445,17 @@ void LocalGridMaker::createLocalMap(
 			}
 			else
 			{
+				if(!aboveObstaclesIndices->empty())
+				{
+					groundIndices = util3d::concatenate(groundIndices, aboveObstaclesIndices);
+				}
 				util3d::occupancy2DFromGroundObstacles<pcl::PointXYZRGBNormal>(cloudSegmented, groundIndices, obstaclesIndices, groundCells, obstacleCells, cellSize_);
 			}
 		}
 		else if(scan.hasRGB())
 		{
 			pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud = util3d::laserScanToPointCloudRGB(scan, scan.localTransform());
-			pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloudSegmented = segmentCloud<pcl::PointXYZRGB>(cloud, pcl::IndicesPtr(new std::vector<int>), pose, viewPointInOut, groundIndices, obstaclesIndices);
+			pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloudSegmented = segmentCloudImpl<pcl::PointXYZRGB>(cloud, pcl::IndicesPtr(new std::vector<int>), pose, viewPointInOut, groundIndices, obstaclesIndices, 0, rayTracing2D?&aboveObstaclesIndices:0);
 			UDEBUG("groundIndices=%d, obstaclesIndices=%d", (int)groundIndices->size(), (int)obstaclesIndices->size());
 			if(grid3D_)
 			{
@@ -457,13 +464,17 @@ void LocalGridMaker::createLocalMap(
 			}
 			else
 			{
+				if(!aboveObstaclesIndices->empty())
+				{
+					groundIndices = util3d::concatenate(groundIndices, aboveObstaclesIndices);
+				}
 				util3d::occupancy2DFromGroundObstacles<pcl::PointXYZRGB>(cloudSegmented, groundIndices, obstaclesIndices, groundCells, obstacleCells, cellSize_);
 			}
 		}
 		else if(scan.hasNormals())
 		{
 			pcl::PointCloud<pcl::PointNormal>::Ptr cloud = util3d::laserScanToPointCloudNormal(scan, scan.localTransform());
-			pcl::PointCloud<pcl::PointNormal>::Ptr cloudSegmented = segmentCloud<pcl::PointNormal>(cloud, pcl::IndicesPtr(new std::vector<int>), pose, viewPointInOut, groundIndices, obstaclesIndices);
+			pcl::PointCloud<pcl::PointNormal>::Ptr cloudSegmented = segmentCloudImpl<pcl::PointNormal>(cloud, pcl::IndicesPtr(new std::vector<int>), pose, viewPointInOut, groundIndices, obstaclesIndices, 0, rayTracing2D?&aboveObstaclesIndices:0);
 			UDEBUG("groundIndices=%d, obstaclesIndices=%d", (int)groundIndices->size(), (int)obstaclesIndices->size());
 			if(grid3D_)
 			{
@@ -472,13 +483,17 @@ void LocalGridMaker::createLocalMap(
 			}
 			else
 			{
+				if(!aboveObstaclesIndices->empty())
+				{
+					groundIndices = util3d::concatenate(groundIndices, aboveObstaclesIndices);
+				}
 				util3d::occupancy2DFromGroundObstacles<pcl::PointNormal>(cloudSegmented, groundIndices, obstaclesIndices, groundCells, obstacleCells, cellSize_);
 			}
 		}
 		else
 		{
 			pcl::PointCloud<pcl::PointXYZ>::Ptr cloud = util3d::laserScanToPointCloud(scan, scan.localTransform());
-			pcl::PointCloud<pcl::PointXYZ>::Ptr cloudSegmented = segmentCloud<pcl::PointXYZ>(cloud, pcl::IndicesPtr(new std::vector<int>), pose, viewPointInOut, groundIndices, obstaclesIndices);
+			pcl::PointCloud<pcl::PointXYZ>::Ptr cloudSegmented = segmentCloudImpl<pcl::PointXYZ>(cloud, pcl::IndicesPtr(new std::vector<int>), pose, viewPointInOut, groundIndices, obstaclesIndices, 0, rayTracing2D?&aboveObstaclesIndices:0);
 			UDEBUG("groundIndices=%d, obstaclesIndices=%d", (int)groundIndices->size(), (int)obstaclesIndices->size());
 			if(grid3D_)
 			{
@@ -487,6 +502,10 @@ void LocalGridMaker::createLocalMap(
 			}
 			else
 			{
+				if(!aboveObstaclesIndices->empty())
+				{
+					groundIndices = util3d::concatenate(groundIndices, aboveObstaclesIndices);
+				}
 				util3d::occupancy2DFromGroundObstacles<pcl::PointXYZ>(cloudSegmented, groundIndices, obstaclesIndices, groundCells, obstacleCells, cellSize_);
 			}
 		}
