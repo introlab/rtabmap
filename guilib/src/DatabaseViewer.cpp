@@ -32,6 +32,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QColorDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QSpinBox>
 #include <QGraphicsLineItem>
 #include <QtGui/QCloseEvent>
 #include <QGraphicsOpacityEffect>
@@ -64,6 +68,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "rtabmap/core/Signature.h"
 #include "rtabmap/core/Memory.h"
 #include "rtabmap/core/Features2d.h"
+#include "rtabmap/core/ColmapExporter.h"
 #include "rtabmap/core/Compression.h"
 #include "rtabmap/core/Graph.h"
 #include "rtabmap/core/Stereo.h"
@@ -297,6 +302,7 @@ DatabaseViewer::DatabaseViewer(const QString & ini, QWidget * parent) :
 	connect(ui_->actionDatabase_recovery, SIGNAL(triggered()), this, SLOT(recoverDatabase()));
 	connect(ui_->actionExport, SIGNAL(triggered()), this, SLOT(exportDatabase()));
 	connect(ui_->actionExtract_images, SIGNAL(triggered()), this, SLOT(extractImages()));
+	connect(ui_->actionExport_COLMAP, SIGNAL(triggered()), this, SLOT(exportColmap()));
 	connect(ui_->actionEdit_depth_image, SIGNAL(triggered()), this, SLOT(editDepthImage()));
 	connect(ui_->actionGenerate_graph_dot, SIGNAL(triggered()), this, SLOT(generateGraph()));
 	connect(ui_->actionGenerate_local_graph_dot, SIGNAL(triggered()), this, SLOT(generateLocalGraph()));
@@ -345,6 +351,7 @@ DatabaseViewer::DatabaseViewer(const QString & ini, QWidget * parent) :
 	ui_->actionGenerate_3D_map_pcd->setEnabled(false);
 	ui_->actionExport->setEnabled(false);
 	ui_->actionExtract_images->setEnabled(false);
+	ui_->actionExport_COLMAP->setEnabled(false);
 	ui_->menuExport_poses->setEnabled(false);
 	ui_->menuExport_GPS->setEnabled(false);
 	ui_->actionPoses_KML->setEnabled(false);
@@ -1219,6 +1226,7 @@ bool DatabaseViewer::closeDatabase()
 		ui_->actionGenerate_3D_map_pcd->setEnabled(false);
 		ui_->actionExport->setEnabled(false);
 		ui_->actionExtract_images->setEnabled(false);
+		ui_->actionExport_COLMAP->setEnabled(false);
 		ui_->menuExport_poses->setEnabled(false);
 		ui_->menuExport_GPS->setEnabled(false);
 		ui_->actionPoses_KML->setEnabled(false);
@@ -1899,6 +1907,177 @@ void DatabaseViewer::extractImages()
 	}
 }
 
+void DatabaseViewer::exportColmap()
+{
+	if(!ids_.size() || !dbDriver_)
+	{
+		QMessageBox::warning(this, tr("Cannot export COLMAP dataset"), tr("The database is empty..."));
+		return;
+	}
+
+	if(graphes_.empty())
+	{
+		this->updateGraphView();
+		if(graphes_.empty() || ui_->horizontalSlider_iterations->maximum() != (int)graphes_.size()-1)
+		{
+			QMessageBox::warning(this, tr("Cannot export COLMAP dataset"), tr("No graph in database?!"));
+			return;
+		}
+	}
+
+	// Same poses as those used to view the 3D map
+	std::map<int, Transform> poses;
+	if(ui_->checkBox_alignScansCloudsWithGroundTruth->isEnabled() &&
+	   ui_->checkBox_alignScansCloudsWithGroundTruth->isChecked() &&
+	   !groundTruthPoses_.empty())
+	{
+		poses = groundTruthPoses_;
+	}
+	else
+	{
+		poses = uValueAt(graphes_, ui_->horizontalSlider_iterations->value());
+	}
+	poses.erase(poses.begin(), poses.lower_bound(1)); // ignore landmarks
+	if(ui_->groupBox_posefiltering->isChecked())
+	{
+		poses = graph::radiusPosesFiltering(poses,
+				ui_->doubleSpinBox_posefilteringRadius->value(),
+				ui_->doubleSpinBox_posefilteringAngle->value()*CV_PI/180.0);
+	}
+	std::set<int> selectedIds = ui_->graphViewer->getSelectedNodeIds();
+	if(!selectedIds.empty())
+	{
+		for(std::map<int, Transform>::iterator iter=poses.begin(); iter!=poses.end();)
+		{
+			if(selectedIds.find(iter->first) == selectedIds.end())
+			{
+				iter = poses.erase(iter);
+			}
+			else
+			{
+				++iter;
+			}
+		}
+	}
+	if(poses.empty())
+	{
+		QMessageBox::warning(this, tr("Cannot export COLMAP dataset"), tr("No poses to export."));
+		return;
+	}
+
+	QDialog dialog(this);
+	dialog.setWindowTitle(tr("Export COLMAP dataset"));
+	QFormLayout * layout = new QFormLayout(&dialog);
+	QDoubleSpinBox * maxDepth = new QDoubleSpinBox(&dialog);
+	maxDepth->setObjectName("colmap_maxDepth");
+	maxDepth->setRange(0.0, 1000.0);
+	maxDepth->setSuffix(" m");
+	maxDepth->setSpecialValueText(tr("No limit"));
+	maxDepth->setValue(5.0);
+	layout->addRow(tr("Maximum depth of the 3D points:"), maxDepth);
+	QDoubleSpinBox * voxelSize = new QDoubleSpinBox(&dialog);
+	voxelSize->setObjectName("colmap_voxelSize");
+	voxelSize->setDecimals(3);
+	voxelSize->setRange(0.001, 10.0); // always filter, to limit memory usage
+	voxelSize->setSingleStep(0.01);
+	voxelSize->setSuffix(" m");
+	voxelSize->setValue(0.02);
+	layout->addRow(tr("Voxel size of the 3D points:"), voxelSize);
+	QSpinBox * maxPoints = new QSpinBox(&dialog);
+	maxPoints->setObjectName("colmap_maxPoints");
+	maxPoints->setRange(0, 100000000);
+	maxPoints->setSingleStep(100000);
+	maxPoints->setSpecialValueText(tr("No limit"));
+	maxPoints->setValue(500000);
+	layout->addRow(tr("Maximum number of 3D points:"), maxPoints);
+	QDialogButtonBox * buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal, &dialog);
+	connect(buttons, SIGNAL(accepted()), &dialog, SLOT(accept()));
+	connect(buttons, SIGNAL(rejected()), &dialog, SLOT(reject()));
+	layout->addRow(buttons);
+	if(dialog.exec() != QDialog::Accepted)
+	{
+		return;
+	}
+
+	QString path = QFileDialog::getExistingDirectory(this, tr("Select directory where to save the COLMAP dataset..."), pathDatabase_);
+	if(path.isEmpty())
+	{
+		return;
+	}
+	if(QDir(path+"/images").exists() || QDir(path+"/sparse").exists())
+	{
+		// Don't mix images of different exports
+		QMessageBox::warning(this, tr("Cannot export COLMAP dataset"),
+				tr("\"%1\" already contains \"images\" or \"sparse\" directory. Select another directory.").arg(path));
+		return;
+	}
+
+	ColmapExporter exporter(path.toStdString(), voxelSize->value(), maxDepth->value());
+
+	// Images are saved rectified in the database, unless only the features were rectified.
+	const ParametersMap parameters = ui_->parameters_toolbox->getParameters();
+	bool imagesAlreadyRectified = Parameters::defaultRtabmapImagesAlreadyRectified();
+	bool rectifyOnlyFeatures = Parameters::defaultRtabmapRectifyOnlyFeatures();
+	Parameters::parse(parameters, Parameters::kRtabmapImagesAlreadyRectified(), imagesAlreadyRectified);
+	Parameters::parse(parameters, Parameters::kRtabmapRectifyOnlyFeatures(), rectifyOnlyFeatures);
+	exporter.setImagesRectificationEnabled(!imagesAlreadyRectified && rectifyOnlyFeatures);
+
+	if(!exporter.init())
+	{
+		QMessageBox::critical(this, tr("Cannot export COLMAP dataset"), tr("Failed creating directories in \"%1\".").arg(path));
+		return;
+	}
+
+	rtabmap::ProgressDialog * progressDialog = new rtabmap::ProgressDialog(this);
+	progressDialog->setAttribute(Qt::WA_DeleteOnClose);
+	progressDialog->setMaximumSteps((int)poses.size()+1);
+	progressDialog->setCancelButtonVisible(true);
+	progressDialog->appendText(tr("Exporting %1 nodes to \"%2\"...").arg(poses.size()).arg(path));
+	progressDialog->show();
+
+	for(std::map<int, Transform>::iterator iter=poses.begin(); iter!=poses.end(); ++iter)
+	{
+		SensorData data;
+		dbDriver_->getNodeData(iter->first, data, true, false, false, false);
+		if(exporter.addNode(iter->first, data, iter->second) == 0)
+		{
+			UWARN("No image exported for node %d (no image or not calibrated).", iter->first);
+		}
+		progressDialog->incrementStep();
+		QApplication::processEvents();
+		if(progressDialog->isCanceled())
+		{
+			progressDialog->appendText(tr("Canceled! The dataset in \"%1\" is incomplete.").arg(path));
+			progressDialog->setValue(progressDialog->maximumSteps());
+			return;
+		}
+	}
+
+	progressDialog->appendText(tr("Saving cameras and 3D points..."));
+	QApplication::processEvents();
+	const bool saved = exporter.save(maxPoints->value());
+	progressDialog->appendText(saved?tr("Done!"):tr("Failed!"));
+	progressDialog->setValue(progressDialog->maximumSteps());
+
+	if(!saved)
+	{
+		QMessageBox::critical(this, tr("Export COLMAP dataset"),
+				tr("Failed to export the dataset to \"%1\". Make sure the database contains calibrated images.").arg(path));
+	}
+	else if(exporter.pointsSaved() == 0)
+	{
+		QMessageBox::warning(this, tr("Export COLMAP dataset"),
+				tr("%1 images exported to \"%2\", but without 3D points: the database doesn't contain depth or stereo images, or they are all over the maximum depth.")
+				.arg(exporter.imagesSaved()).arg(path));
+	}
+	else
+	{
+		QMessageBox::information(this, tr("Export COLMAP dataset"),
+				tr("%1 images and %2 3D points exported to \"%3\".")
+				.arg(exporter.imagesSaved()).arg(exporter.pointsSaved()).arg(path));
+	}
+}
+
 void DatabaseViewer::updateIds()
 {
 	if(!dbDriver_)
@@ -1974,6 +2153,7 @@ void DatabaseViewer::updateIds()
 	ui_->actionGenerate_3D_map_pcd->setEnabled(true);
 	ui_->actionExport->setEnabled(true);
 	ui_->actionExtract_images->setEnabled(true);
+	ui_->actionExport_COLMAP->setEnabled(true);
 	ui_->menuExport_poses->setEnabled(false);
 	ui_->menuExport_GPS->setEnabled(false);
 	ui_->actionPoses_KML->setEnabled(false);

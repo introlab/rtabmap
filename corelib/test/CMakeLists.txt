@@ -63,6 +63,7 @@ set(corelib_test_sources
 	test_graph.cpp                      #Graph.h
 	test_geodeticcoords.cpp             #GeodeticCoords.h
 	test_compression.cpp                #Compression.h
+	test_colmapexporter.cpp             #ColmapExporter.h
 	test_odometry.cpp                   #Odometry.h
 	test_dbdriver.cpp                   #DBDriver.h
 	test_dbdriversqlite3.cpp            #DBDriverSqlite3.h

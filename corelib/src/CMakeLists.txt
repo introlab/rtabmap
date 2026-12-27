@@ -75,6 +75,7 @@ SET(SRC_FILES
     SensorData.cpp
     Graph.cpp
     Compression.cpp
+    ColmapExporter.cpp
     Link.cpp
     LaserScan.cpp
     

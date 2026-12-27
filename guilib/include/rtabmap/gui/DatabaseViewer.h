@@ -139,6 +139,7 @@ private Q_SLOTS:
 	void updateOptimizedMesh();
 	void exportDatabase();
 	void extractImages();
+	void exportColmap();
 	void exportPosesRaw();
 	void exportPosesRGBDSLAMMotionCapture();
 	void exportPosesRGBDSLAM();
