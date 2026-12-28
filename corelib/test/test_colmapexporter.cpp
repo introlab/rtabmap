@@ -255,9 +255,9 @@ TEST_F(ColmapExporterTest, MultiCameraImagesAreSplit)
 // images should not be rectified twice, and the rectified intrinsics should be used.
 TEST_F(ColmapExporterTest, RectifiesOnlyWhenEnabled)
 {
-	cv::Mat K = (cv::Mat_<double>(3,3) << 50,0,32, 0,50,24, 0,0,1);
-	cv::Mat D = (cv::Mat_<double>(1,5) << -0.3,0.05,0,0,0);
-	cv::Mat P = (cv::Mat_<double>(3,4) << 40,0,31,0, 0,41,23,0, 0,0,1,0);
+	cv::Mat K = cv::Mat_<double>({3,3}, {50,0,32, 0,50,24, 0,0,1});
+	cv::Mat D = cv::Mat_<double>({1,5}, {-0.3,0.05,0,0,0});
+	cv::Mat P = cv::Mat_<double>({3,4}, {40,0,31,0, 0,41,23,0, 0,0,1,0});
 	CameraModel camera("test", cv::Size(64,48), K, D, cv::Mat::eye(3,3,CV_64FC1), P);
 	SensorData data(testImage(), testDepth(), camera, 1);
 	CameraModel rectified = camera;
@@ -358,8 +358,8 @@ TEST_F(ColmapExporterTest, GrayscaleStereoWithParameters)
 
 TEST_F(ColmapExporterTest, DepthConfidence)
 {
-	cv::Mat K = (cv::Mat_<double>(3,3) << 50,0,32, 0,50,24, 0,0,1);
-	cv::Mat P = (cv::Mat_<double>(3,4) << 50,0,32,0, 0,50,24,0, 0,0,1,0);
+	cv::Mat K = cv::Mat_<double>({3,3}, {50,0,32, 0,50,24, 0,0,1});
+	cv::Mat P = cv::Mat_<double>({3,4}, {50,0,32,0, 0,50,24,0, 0,0,1,0});
 	const CameraModel camera("test", cv::Size(64,48), K, cv::Mat::zeros(1,5,CV_64FC1), cv::Mat::eye(3,3,CV_64FC1), P);
 	cv::Mat confidence(48, 64, CV_8UC1, cv::Scalar(100));
 	confidence.colRange(32, 64).setTo(cv::Scalar(10));
