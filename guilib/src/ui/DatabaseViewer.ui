@@ -3586,7 +3586,7 @@
   </action>
   <action name="actionExport_COLMAP">
    <property name="text">
-    <string>Export COLMAP dataset (Gaussian Splatting)...</string>
+    <string>Export COLMAP dataset...</string>
    </property>
    <property name="toolTip">
     <string>Export images, optimized camera poses, calibration and 3D points in COLMAP format, e.g., to train 3D Gaussian Splatting.</string>
