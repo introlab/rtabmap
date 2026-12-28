@@ -139,6 +139,7 @@ private Q_SLOTS:
 	void updateOptimizedMesh();
 	void exportDatabase();
 	void extractImages();
+	void exportColmap();
 	void exportPosesRaw();
 	void exportPosesRGBDSLAMMotionCapture();
 	void exportPosesRGBDSLAM();
@@ -301,6 +302,11 @@ private:
 	double infoTotalOdom_;
 	double infoTotalTime_;
 	int infoSessions_;
+
+	// Last options used to export a COLMAP dataset
+	double colmapMaxDepth_;
+	double colmapVoxelSize_;
+	int colmapMaxPoints_;
 };
 
 }

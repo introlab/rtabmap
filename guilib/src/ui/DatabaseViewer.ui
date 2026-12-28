@@ -933,6 +933,7 @@
     <addaction name="separator"/>
     <addaction name="actionGenerate_3D_map_pcd"/>
     <addaction name="actionExtract_images"/>
+    <addaction name="actionExport_COLMAP"/>
     <addaction name="menuExport_poses"/>
     <addaction name="menuExport_GPS"/>
     <addaction name="actionExport"/>
@@ -3581,6 +3582,14 @@
   <action name="actionExport">
    <property name="text">
     <string>Export database...</string>
+   </property>
+  </action>
+  <action name="actionExport_COLMAP">
+   <property name="text">
+    <string>Export COLMAP dataset...</string>
+   </property>
+   <property name="toolTip">
+    <string>Export images, optimized camera poses, calibration and 3D points in COLMAP format, e.g., to train 3D Gaussian Splatting.</string>
    </property>
   </action>
   <action name="actionExtract_images">
