@@ -302,6 +302,11 @@ private:
 	double infoTotalOdom_;
 	double infoTotalTime_;
 	int infoSessions_;
+
+	// Last options used to export a COLMAP dataset
+	double colmapMaxDepth_;
+	double colmapVoxelSize_;
+	int colmapMaxPoints_;
 };
 
 }

@@ -102,6 +102,12 @@ public:
 	void setStereoParameters(const ParametersMap & parameters) {stereoParameters_ = parameters;}
 
 	/**
+	 * @brief Sets the minimum confidence (0=low, 100=high) of the depth values used to create the 3D points.
+	 * Ignored if there is no depth confidence in the data (default 0, all depth values are used).
+	 */
+	void setDepthConfidenceThreshold(unsigned char threshold) {depthConfidenceThr_ = threshold;}
+
+	/**
 	 * @brief Creates the output directories.
 	 * @return false if they cannot be created.
 	 */
@@ -112,7 +118,7 @@ public:
 	 * @param id Node id, used as image name.
 	 * @param data Sensor data with images (compressed or not) and calibration.
 	 * @param pose Pose of the node (base frame) in map frame.
-	 * @return Number of images saved, 0 if the node has no image or no valid calibration.
+	 * @return Number of images saved, 0 if the node has no image or no valid calibration (a warning is logged).
 	 */
 	int addNode(int id, const SensorData & data, const Transform & pose);
 
@@ -148,6 +154,7 @@ private:
 	int depthDecimation_;
 	bool rectifyImages_;
 	ParametersMap stereoParameters_;
+	unsigned char depthConfidenceThr_;
 	std::map<std::vector<double>, int> cameras_; // <[width height fx fy cx cy], camera id>
 	std::vector<Image> images_;
 	pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud_;

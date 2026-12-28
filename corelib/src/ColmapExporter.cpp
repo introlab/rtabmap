@@ -87,6 +87,7 @@ ColmapExporter::ColmapExporter(
 	maxDepth_(maxDepth),
 	depthDecimation_(depthDecimation),
 	rectifyImages_(false),
+	depthConfidenceThr_(0),
 	cloud_(new pcl::PointCloud<pcl::PointXYZRGB>),
 	nextVoxelFiltering_(kMinPointsBeforeFiltering),
 	pointsSaved_(0)
@@ -98,6 +99,8 @@ ColmapExporter::ColmapExporter(
 
 bool ColmapExporter::init()
 {
+	UINFO("Exporting to \"%s\" (voxel size=%fm, max depth=%fm, depth decimation=%d, depth confidence threshold=%d, rectify images=%s)",
+			directory_.c_str(), voxelSize_, maxDepth_, depthDecimation_, (int)depthConfidenceThr_, rectifyImages_?"true":"false");
 	return createDirectory(directory_ + "/images") &&
 		   createDirectory(directory_ + "/sparse/0");
 }
@@ -117,6 +120,7 @@ int ColmapExporter::addNode(int id, const SensorData & sensorData, const Transfo
 	}
 	if(image.empty() || models.empty())
 	{
+		UWARN("Node %d: no %s, ignoring it.", id, image.empty()?"image":"calibration");
 		return 0;
 	}
 
@@ -126,6 +130,16 @@ int ColmapExporter::addNode(int id, const SensorData & sensorData, const Transfo
 					id, image.cols, (int)models.size()).c_str());
 	const int width = image.cols / (int)models.size();
 	const int height = image.rows;
+	for(size_t i=0; i<models.size(); ++i)
+	{
+		if((models[i].imageWidth() > 0 && models[i].imageWidth() != width) ||
+		   (models[i].imageHeight() > 0 && models[i].imageHeight() != height))
+		{
+			UWARN("Node %d: image size (%dx%d) of camera %d doesn't match its calibration (%dx%d), ignoring the node.",
+					id, width, height, (int)i, models[i].imageWidth(), models[i].imageHeight());
+			return 0;
+		}
+	}
 
 	if(rectifyImages_ && data.stereoCameraModels().empty())
 	{
@@ -201,7 +215,11 @@ int ColmapExporter::addNode(int id, const SensorData & sensorData, const Transfo
 	{
 		if(rectifyImages_ && data.stereoCameraModels().empty())
 		{
-			data.setRGBDImage(image, data.depthRaw(), data.cameraModels());
+			// Copies, as the images of data are cleared by setRGBDImage()
+			const cv::Mat depth = data.depthRaw();
+			const cv::Mat confidence = data.depthConfidenceRaw();
+			const std::vector<CameraModel> cameraModels = data.cameraModels();
+			data.setRGBDImage(image, depth, confidence, cameraModels);
 		}
 		pcl::IndicesPtr indices(new std::vector<int>);
 		pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud = util3d::cloudRGBFromSensorData(
@@ -210,7 +228,10 @@ int ColmapExporter::addNode(int id, const SensorData & sensorData, const Transfo
 				maxDepth_,
 				0.0f,
 				indices.get(),
-				stereoParameters_);
+				stereoParameters_,
+				std::vector<float>(),
+				depthConfidenceThr_);
+		UDEBUG("Node %d: %d images, %d 3D points", id, added, (int)indices->size());
 		if(!indices->empty())
 		{
 			if(voxelSize_ > 0.0f)
@@ -225,8 +246,10 @@ int ColmapExporter::addNode(int id, const SensorData & sensorData, const Transfo
 		}
 		if(voxelSize_ > 0.0f && cloud_->size() > nextVoxelFiltering_)
 		{
+			const size_t before = cloud_->size();
 			cloud_ = util3d::voxelize(cloud_, voxelSize_);
 			nextVoxelFiltering_ = std::max(kMinPointsBeforeFiltering, cloud_->size()*2);
+			UDEBUG("Filtered accumulated 3D points from %d to %d", (int)before, (int)cloud_->size());
 		}
 	}
 	return added;
@@ -312,6 +335,8 @@ bool ColmapExporter::savePoints(const std::string & path, int maxPoints)
 		write<uint64_t>(file, 0); // track length
 	}
 	pointsSaved_ = (int)count;
+	UINFO("Exported %d images, %d cameras and %d 3D points (%d before limiting to maximum %d)",
+			(int)images_.size(), (int)cameras_.size(), pointsSaved_, (int)total, maxPoints);
 	return closeFile(file, path);
 }
 

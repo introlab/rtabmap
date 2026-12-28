@@ -355,3 +355,45 @@ TEST_F(ColmapExporterTest, GrayscaleStereoWithParameters)
 	EXPECT_GT(points[0], 10000);
 	EXPECT_LT(points[1], points[0]/10);
 }
+
+TEST_F(ColmapExporterTest, DepthConfidence)
+{
+	cv::Mat K = (cv::Mat_<double>(3,3) << 50,0,32, 0,50,24, 0,0,1);
+	cv::Mat P = (cv::Mat_<double>(3,4) << 50,0,32,0, 0,50,24,0, 0,0,1,0);
+	const CameraModel camera("test", cv::Size(64,48), K, cv::Mat::zeros(1,5,CV_64FC1), cv::Mat::eye(3,3,CV_64FC1), P);
+	cv::Mat confidence(48, 64, CV_8UC1, cv::Scalar(100));
+	confidence.colRange(32, 64).setTo(cv::Scalar(10));
+	SensorData data;
+	data.setRGBDImage(testImage(), testDepth(), confidence, camera);
+
+	// The confidence should also be used when images are rectified
+	for(int rectify=0; rectify<2; ++rectify)
+	{
+		for(int threshold=0; threshold<=50; threshold+=50)
+		{
+			removeAll();
+			ColmapExporter exporter(directory_, 0.0f, 0.0f, 1);
+			exporter.setImagesRectificationEnabled(rectify == 1);
+			exporter.setDepthConfidenceThreshold(threshold);
+			ASSERT_TRUE(exporter.init());
+			ASSERT_EQ(exporter.addNode(1, data, Transform::getIdentity()), 1);
+			ASSERT_TRUE(exporter.save());
+			EXPECT_EQ(exporter.pointsSaved(), threshold == 0 ? 48*64 : 48*32) << "rectify=" << rectify;
+		}
+	}
+}
+
+TEST_F(ColmapExporterTest, ImageSizeDifferentThanCalibration)
+{
+	cv::Mat image, depth;
+	cv::resize(testImage(), image, cv::Size(32, 24));
+	cv::resize(testDepth(), depth, cv::Size(32, 24), 0, 0, cv::INTER_NEAREST);
+	SensorData data;
+	data.setRGBDImage(image, depth, testModel()); // calibration is 64x48
+
+	ColmapExporter exporter(directory_);
+	ASSERT_TRUE(exporter.init());
+	EXPECT_EQ(exporter.addNode(1, data, Transform::getIdentity()), 0);
+	EXPECT_EQ(exporter.imagesSaved(), 0);
+	EXPECT_TRUE(UDirectory(directory_+"/images").getFileNames().empty());
+}

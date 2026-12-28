@@ -739,6 +739,11 @@ void DatabaseViewer::readSettings()
 	settings.beginGroup("Gui");
 	exportDialog_->loadSettings(settings, exportDialog_->objectName());
 	exportDataDialog_->loadSettings(settings, exportDataDialog_->objectName());
+	settings.beginGroup("ExportColmap");
+	colmapMaxDepth_ = settings.value("max_depth", colmapMaxDepth_).toDouble();
+	colmapVoxelSize_ = settings.value("voxel_size", colmapVoxelSize_).toDouble();
+	colmapMaxPoints_ = settings.value("max_points", colmapMaxPoints_).toInt();
+	settings.endGroup();
 	settings.beginGroup("PostProcessingDialog");
 	ui_->doubleSpinBox_detectMore_radius->setValue(settings.value("cluster_radius", ui_->doubleSpinBox_detectMore_radius->value()).toDouble());
 	ui_->doubleSpinBox_detectMore_radiusMin->setValue(settings.value("cluster_radius_min", ui_->doubleSpinBox_detectMore_radiusMin->value()).toDouble());
@@ -841,6 +846,11 @@ void DatabaseViewer::writeSettings()
 	settings.beginGroup("Gui");
 	exportDialog_->saveSettings(settings, exportDialog_->objectName());
 	exportDataDialog_->saveSettings(settings, exportDataDialog_->objectName());
+	settings.beginGroup("ExportColmap");
+	settings.setValue("max_depth", colmapMaxDepth_);
+	settings.setValue("voxel_size", colmapVoxelSize_);
+	settings.setValue("max_points", colmapMaxPoints_);
+	settings.endGroup();
 	settings.beginGroup("PostProcessingDialog");
 	settings.setValue("cluster_radius",  ui_->doubleSpinBox_detectMore_radius->value());
 	settings.setValue("cluster_radius_min",  ui_->doubleSpinBox_detectMore_radiusMin->value());
@@ -900,6 +910,10 @@ void DatabaseViewer::restoreDefaultSettings()
 	ui_->doubleSpinBox_depthEdgeBleedingError->setValue(0.0);
 	ui_->checkBox_cameraProjection->setChecked(false);
 	ui_->checkBox_showDisparityInsteadOfRight->setChecked(false);
+
+	colmapMaxDepth_ = 5.0;
+	colmapVoxelSize_ = 0.02;
+	colmapMaxPoints_ = 500000;
 
 	ui_->groupBox_posefiltering->setChecked(false);
 	ui_->doubleSpinBox_posefilteringRadius->setValue(0.1);
@@ -1973,7 +1987,7 @@ void DatabaseViewer::exportColmap()
 	maxDepth->setRange(0.0, 1000.0);
 	maxDepth->setSuffix(" m");
 	maxDepth->setSpecialValueText(tr("No limit"));
-	maxDepth->setValue(5.0);
+	maxDepth->setValue(colmapMaxDepth_);
 	layout->addRow(tr("Maximum depth of the 3D points:"), maxDepth);
 	QDoubleSpinBox * voxelSize = new QDoubleSpinBox(&dialog);
 	voxelSize->setObjectName("colmap_voxelSize");
@@ -1981,14 +1995,14 @@ void DatabaseViewer::exportColmap()
 	voxelSize->setRange(0.001, 10.0); // always filter, to limit memory usage
 	voxelSize->setSingleStep(0.01);
 	voxelSize->setSuffix(" m");
-	voxelSize->setValue(0.02);
+	voxelSize->setValue(colmapVoxelSize_);
 	layout->addRow(tr("Voxel size of the 3D points:"), voxelSize);
 	QSpinBox * maxPoints = new QSpinBox(&dialog);
 	maxPoints->setObjectName("colmap_maxPoints");
 	maxPoints->setRange(0, 100000000);
 	maxPoints->setSingleStep(100000);
 	maxPoints->setSpecialValueText(tr("No limit"));
-	maxPoints->setValue(500000);
+	maxPoints->setValue(colmapMaxPoints_);
 	layout->addRow(tr("Maximum number of 3D points:"), maxPoints);
 	QDialogButtonBox * buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal, &dialog);
 	connect(buttons, SIGNAL(accepted()), &dialog, SLOT(accept()));
@@ -1997,6 +2011,13 @@ void DatabaseViewer::exportColmap()
 	if(dialog.exec() != QDialog::Accepted)
 	{
 		return;
+	}
+	if(maxDepth->value() != colmapMaxDepth_ || voxelSize->value() != colmapVoxelSize_ || maxPoints->value() != colmapMaxPoints_)
+	{
+		colmapMaxDepth_ = maxDepth->value();
+		colmapVoxelSize_ = voxelSize->value();
+		colmapMaxPoints_ = maxPoints->value();
+		this->configModified();
 	}
 
 	QString path = QFileDialog::getExistingDirectory(this, tr("Select directory where to save the COLMAP dataset..."), pathDatabase_);
@@ -2015,6 +2036,7 @@ void DatabaseViewer::exportColmap()
 	ColmapExporter exporter(path.toStdString(), voxelSize->value(), maxDepth->value());
 
 	exporter.setStereoParameters(ui_->parameters_toolbox->getParameters());
+	exporter.setDepthConfidenceThreshold((unsigned char)ui_->spinBox_depthConfidence->value());
 
 	// Images are saved rectified in the database, unless only the features were rectified.
 	// These parameters are not in the parameters toolbox.
@@ -2042,10 +2064,7 @@ void DatabaseViewer::exportColmap()
 	{
 		SensorData data;
 		dbDriver_->getNodeData(iter->first, data, true, false, false, false);
-		if(exporter.addNode(iter->first, data, iter->second) == 0)
-		{
-			UWARN("No image exported for node %d (no image or not calibrated).", iter->first);
-		}
+		exporter.addNode(iter->first, data, iter->second);
 		progressDialog->incrementStep();
 		QApplication::processEvents();
 		if(progressDialog->isCanceled())
