@@ -33,6 +33,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/utilite/UDirectory.h>
 #include <rtabmap/utilite/ULogger.h>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -153,6 +154,14 @@ int ColmapExporter::addNode(int id, const SensorData & sensorData, const Transfo
 			model.rectifyImage(cameraImage).copyTo(cameraImage);
 		}
 
+		if(cameraImage.channels() == 1)
+		{
+			// Tools using COLMAP datasets generally expect color images
+			cv::Mat color;
+			cv::cvtColor(cameraImage, color, cv::COLOR_GRAY2BGR);
+			cameraImage = color;
+		}
+
 		Image entry;
 		entry.name = models.size() == 1 ? uFormat("%d.jpg", id) : uFormat("%d_%d.jpg", id, (int)i);
 		const std::string path = directory_ + "/images/" + entry.name;
@@ -200,7 +209,8 @@ int ColmapExporter::addNode(int id, const SensorData & sensorData, const Transfo
 				depthDecimation_,
 				maxDepth_,
 				0.0f,
-				indices.get());
+				indices.get(),
+				stereoParameters_);
 		if(!indices->empty())
 		{
 			if(voxelSize_ > 0.0f)

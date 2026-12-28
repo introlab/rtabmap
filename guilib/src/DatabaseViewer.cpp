@@ -2014,8 +2014,11 @@ void DatabaseViewer::exportColmap()
 
 	ColmapExporter exporter(path.toStdString(), voxelSize->value(), maxDepth->value());
 
+	exporter.setStereoParameters(ui_->parameters_toolbox->getParameters());
+
 	// Images are saved rectified in the database, unless only the features were rectified.
-	const ParametersMap parameters = ui_->parameters_toolbox->getParameters();
+	// These parameters are not in the parameters toolbox.
+	const ParametersMap parameters = dbDriver_->getLastParameters();
 	bool imagesAlreadyRectified = Parameters::defaultRtabmapImagesAlreadyRectified();
 	bool rectifyOnlyFeatures = Parameters::defaultRtabmapRectifyOnlyFeatures();
 	Parameters::parse(parameters, Parameters::kRtabmapImagesAlreadyRectified(), imagesAlreadyRectified);

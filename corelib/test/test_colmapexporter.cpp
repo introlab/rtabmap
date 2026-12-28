@@ -1,3 +1,30 @@
+/*
+Copyright (c) 2010-2026, Mathieu Labbe - IntRoLab - Universite de Sherbrooke
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the Universite de Sherbrooke nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
+
 #include "gtest/gtest.h"
 
 #include "TestUtils.h"
@@ -6,6 +33,7 @@
 #include <rtabmap/core/Compression.h>
 #include <rtabmap/utilite/UDirectory.h>
 #include <rtabmap/utilite/UFile.h>
+#include <rtabmap/utilite/UStl.h>
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -285,4 +313,45 @@ TEST_F(ColmapExporterTest, NodesWithoutDepthOrCalibration)
 	const ColmapModel model = readModel(directory_);
 	EXPECT_EQ(model.images.size(), 1u);
 	EXPECT_TRUE(model.points.empty());
+}
+
+// The texture of the right image is shifted by 8 pixels, thus all points are at 50*0.4/8 = 2.5 m.
+TEST_F(ColmapExporterTest, GrayscaleStereoWithParameters)
+{
+	cv::Mat texture(240, 330, CV_8UC1);
+	cv::RNG rng(1);
+	rng.fill(texture, cv::RNG::UNIFORM, 0, 256);
+	cv::GaussianBlur(texture, texture, cv::Size(5,5), 0);
+	cv::normalize(texture, texture, 0, 255, cv::NORM_MINMAX);
+	const cv::Mat left = texture.colRange(0, 320).clone();
+	const cv::Mat right = texture.colRange(8, 328).clone();
+	const StereoCameraModel model(50.0, 50.0, 160.0, 120.0, 0.4, CameraModel::opticalRotation(), cv::Size(320, 240));
+	const SensorData data(left, right, model, 1);
+
+	ParametersMap parameters;
+	parameters.insert(ParametersPair(Parameters::kStereoBMNumDisparities(), "32"));
+	int points[2] = {0, 0};
+	for(int i=0; i<2; ++i)
+	{
+		removeAll();
+		// Second time: the disparity of the points is outside the search range
+		uInsert(parameters, ParametersPair(Parameters::kStereoBMMinDisparity(), i==0 ? "0" : "16"));
+		ColmapExporter exporter(directory_, 0.0f, 0.0f, 1);
+		exporter.setStereoParameters(parameters);
+		ASSERT_TRUE(exporter.init());
+		ASSERT_EQ(exporter.addNode(1, data, Transform::getIdentity()), 1);
+		ASSERT_TRUE(exporter.save());
+		for(const ColmapPoint & point : readModel(directory_).points)
+		{
+			points[i] += std::abs(point.xyz.x() - 2.5) < 0.1 ? 1 : 0; // x is forward in map frame
+		}
+
+		const cv::Mat saved = cv::imread(directory_ + "/images/1.jpg", cv::IMREAD_UNCHANGED);
+		ASSERT_EQ(saved.type(), CV_8UC3);
+		cv::Mat gray;
+		cv::cvtColor(saved, gray, cv::COLOR_BGR2GRAY);
+		EXPECT_LT(cv::norm(gray, left, cv::NORM_L1)/left.total(), 5.0);
+	}
+	EXPECT_GT(points[0], 10000);
+	EXPECT_LT(points[1], points[0]/10);
 }

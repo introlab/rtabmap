@@ -30,6 +30,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "rtabmap/core/rtabmap_core_export.h" // DLL export/import defines
 
+#include <rtabmap/core/Parameters.h>
 #include <rtabmap/core/SensorData.h>
 #include <rtabmap/core/Transform.h>
 #include <pcl/point_cloud.h>
@@ -95,6 +96,12 @@ public:
 	void setImagesRectificationEnabled(bool enabled) {rectifyImages_ = enabled;}
 
 	/**
+	 * @brief Sets the parameters used to compute the disparity of stereo images
+	 * (`Stereo/`, `StereoBM/` and `StereoSGBM/` groups). Default parameters are used if not set.
+	 */
+	void setStereoParameters(const ParametersMap & parameters) {stereoParameters_ = parameters;}
+
+	/**
 	 * @brief Creates the output directories.
 	 * @return false if they cannot be created.
 	 */
@@ -122,7 +129,8 @@ public:
 	int pointsSaved() const {return pointsSaved_;}
 
 private:
-	struct Image {
+	struct Image
+	{
 		std::string name;
 		int cameraId;
 		Eigen::Quaterniond rotation;  // world to camera (optical frame)
@@ -139,6 +147,7 @@ private:
 	float maxDepth_;
 	int depthDecimation_;
 	bool rectifyImages_;
+	ParametersMap stereoParameters_;
 	std::map<std::vector<double>, int> cameras_; // <[width height fx fy cx cy], camera id>
 	std::vector<Image> images_;
 	pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud_;
