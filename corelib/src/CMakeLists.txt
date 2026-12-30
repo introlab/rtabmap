@@ -773,6 +773,13 @@ IF(AliceVision_FOUND)
     aliceVision_sfmDataIO)
 ENDIF(AliceVision_FOUND)
 
+IF(WITH_OPENVDB AND OpenVDB_FOUND)
+    SET(LIBRARIES
+        ${LIBRARIES}
+        OpenVDB::openvdb
+    )
+ENDIF()
+
 IF(libfovis_FOUND)
     SET(INCLUDE_DIRS
 		${INCLUDE_DIRS}

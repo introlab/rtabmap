@@ -54,6 +54,10 @@ IF(@CONF_WITH_OCTOMAP@)
   find_dependency(octomap)
 ENDIF()
 
+IF(@CONF_WITH_OPENVDB@)
+  find_dependency(OpenVDB)
+ENDIF()
+
 IF(@CONF_WITH_PYTHON@)
   find_dependency(Python3 COMPONENTS Interpreter Development NumPy)
 ENDIF()
