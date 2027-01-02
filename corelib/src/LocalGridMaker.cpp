@@ -35,6 +35,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/utilite/UStl.h>
 #include <rtabmap/utilite/UTimer.h>
 
+#ifdef RTABMAP_OPENVDB
+#include <rtabmap/core/global_map/VDBMap.h>
+#endif
+
 #ifdef RTABMAP_OCTOMAP
 #include <rtabmap/core/global_map/OctoMap.h>
 #endif
@@ -234,6 +238,11 @@ void LocalGridMaker::createLocalMap(
 	else
 	{
 		// 3D
+#if defined(RTABMAP_OPENVDB) || defined(RTABMAP_OCTOMAP)
+		const float maxRange = rayTracing_?0.0f:rangeMax_;
+#else
+		const float maxRange = !grid3D_ && rayTracing_?0.0f:rangeMax_;
+#endif
 		if(occupancySensor_ == 0 || occupancySensor_ == 2)
 		{
 			if(!node.sensorData().laserScanRaw().isEmpty())
@@ -241,13 +250,6 @@ void LocalGridMaker::createLocalMap(
 				UDEBUG("3D laser scan");
 				const Transform & t = node.sensorData().laserScanRaw().localTransform();
 				LaserScan scan = util3d::downsample(node.sensorData().laserScanRaw(), scanDecimation_);
-#ifdef RTABMAP_OCTOMAP
-				// If ray tracing enabled, clipping will be done in OctoMap or in occupancy2DFromLaserScan()
-				float maxRange = rayTracing_?0.0f:rangeMax_;
-#else
-				// If ray tracing enabled, clipping will be done in occupancy2DFromLaserScan()
-				float maxRange = !grid3D_ && rayTracing_?0.0f:rangeMax_;
-#endif
 				if(rangeMin_ > 0.0f || maxRange > 0.0f)
 				{
 					scan = util3d::rangeFiltering(scan, rangeMin_, maxRange);
@@ -289,20 +291,11 @@ void LocalGridMaker::createLocalMap(
 		{
 			pcl::IndicesPtr indices(new std::vector<int>);
 			pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud;
-			UDEBUG("Depth image : decimation=%d max=%f min=%f",
-					cloudDecimation_,
-					rangeMax_,
-					rangeMin_);
+			UDEBUG("Depth image : decimation=%d max=%f min=%f", cloudDecimation_, maxRange, rangeMin_);
 			cloud = util3d::cloudRGBFromSensorData(
 					node.sensorData(),
 					cloudDecimation_,
-#ifdef RTABMAP_OCTOMAP
-					// If ray tracing enabled, clipping will be done in OctoMap or in occupancy2DFromLaserScan()
-					rayTracing_?0.0f:rangeMax_,
-#else
-					// If ray tracing enabled, clipping will be done in occupancy2DFromLaserScan()
-					!grid3D_&&rayTracing_?0.0f:rangeMax_,
-#endif
+					maxRange,
 					rangeMin_,
 					indices.get(),
 					parameters_,
@@ -517,25 +510,32 @@ void LocalGridMaker::createLocalMap(
 
 			if(rayTracing_)
 			{
-#ifdef RTABMAP_OCTOMAP
+#if defined(RTABMAP_OPENVDB) || defined(RTABMAP_OCTOMAP)
 				if(!groundCloud.empty() || !obstaclesCloud.empty())
 				{
-					//create local octomap
+					//create local grid ray traced in its own frame
 					ParametersMap params;
 					params.insert(ParametersPair(Parameters::kGridCellSize(), uNumber2Str(cellSize_)));
 					params.insert(ParametersPair(Parameters::kGridRangeMax(), uNumber2Str(rangeMax_)));
 					params.insert(ParametersPair(Parameters::kGridRayTracing(), uNumber2Str(rayTracing_)));
 					LocalGridCache cache;
-					OctoMap octomap(&cache, params);
 					cache.add(1, groundCloud, obstaclesCloud, cv::Mat(), cellSize_, cv::Point3f(viewPointInOut.x, viewPointInOut.y, viewPointInOut.z));
 					std::map<int, Transform> poses;
 					poses.insert(std::make_pair(1, Transform::getIdentity()));
-					octomap.update(poses);
 
 					pcl::IndicesPtr groundIndices(new std::vector<int>);
 					pcl::IndicesPtr obstaclesIndices(new std::vector<int>);
 					pcl::IndicesPtr emptyIndices(new std::vector<int>);
-					pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloudWithRayTracing = octomap.createCloud(0, obstaclesIndices.get(), emptyIndices.get(), groundIndices.get());
+					pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloudWithRayTracing;
+#ifdef RTABMAP_OPENVDB
+					VDBMap vdbmap(&cache, params);
+					vdbmap.update(poses);
+					cloudWithRayTracing = vdbmap.createCloud(obstaclesIndices.get(), emptyIndices.get(), groundIndices.get());
+#else
+					OctoMap octomap(&cache, params);
+					octomap.update(poses);
+					cloudWithRayTracing = octomap.createCloud(0, obstaclesIndices.get(), emptyIndices.get(), groundIndices.get());
+#endif
 					UDEBUG("ground=%d obstacles=%d empty=%d", (int)groundIndices->size(), (int)obstaclesIndices->size(), (int)emptyIndices->size());
 					if(scan.hasRGB())
 					{
@@ -555,8 +555,8 @@ void LocalGridMaker::createLocalMap(
 			}
 			else
 #else
-					UWARN("RTAB-Map is not built with OctoMap dependency, 3D ray tracing is ignored. Set \"%s\" to false to avoid this warning.", Parameters::kGridRayTracing().c_str());
-				}
+				UWARN("RTAB-Map is not built with OpenVDB or OctoMap dependency, 3D ray tracing is ignored. Set \"%s\" to false to avoid this warning.", Parameters::kGridRayTracing().c_str());
+			}
 #endif
 			{
 				groundCells = util3d::transformLaserScan(LaserScan::backwardCompatibility(groundCloud), tinv).data();

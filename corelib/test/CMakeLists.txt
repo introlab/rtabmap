@@ -56,6 +56,7 @@ set(corelib_test_sources
 	test_localgrid.cpp                  #LocalGrid.h
 	test_features2d.cpp                 #Features2d.h
 	test_globalmap.cpp                  #GlobalMap.h
+	test_vdbmap.cpp                     #global_map/VDBMap.h
 	test_registration.cpp               #Registration.h
 	test_registrationvis.cpp            #RegistrationVis.h
 	test_registrationicp.cpp            #RegistrationIcp.h
@@ -230,6 +231,19 @@ IF(BUILD_PERF_TESTS)
 
 	add_test(NAME test_matcher_perf COMMAND test_matcher_perf)
 	set_tests_properties(test_matcher_perf PROPERTIES
+			TIMEOUT ${_perf_timeout}
+			LABELS  "performance")
+
+	# Comparison of the two 3D maps used to ray trace a local grid (the temporary
+	# OctoMap and VDBMap of LocalGridMaker), over a synthetic room: cell counts
+	# and times per run. Requires the build to have both OctoMap and OpenVDB, and
+	# skips otherwise:
+	#   bin/test_ray_tracing_perf
+	add_executable(test_ray_tracing_perf perf_ray_tracing.cpp)
+	target_link_libraries(test_ray_tracing_perf GTest::gtest_main rtabmap_core)
+
+	add_test(NAME test_ray_tracing_perf COMMAND test_ray_tracing_perf)
+	set_tests_properties(test_ray_tracing_perf PROPERTIES
 			TIMEOUT ${_perf_timeout}
 			LABELS  "performance")
 ENDIF(BUILD_PERF_TESTS)
