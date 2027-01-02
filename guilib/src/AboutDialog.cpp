@@ -193,6 +193,13 @@ AboutDialog::AboutDialog(QWidget * parent) :
 	_ui->label_aliceVision->setText("No");
 	_ui->label_aliceVision_license->setEnabled(false);
 #endif
+#ifdef RTABMAP_OPENVDB
+	_ui->label_openvdb->setText("Yes");
+	_ui->label_openvdb_license->setEnabled(true);
+#else
+	_ui->label_openvdb->setText("No");
+	_ui->label_openvdb_license->setEnabled(false);
+#endif
 
 	_ui->label_freenect->setText(CameraFreenect::available()?"Yes":"No");
 	_ui->label_freenect_license->setEnabled(CameraFreenect::available());

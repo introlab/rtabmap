@@ -773,6 +773,17 @@ IF(AliceVision_FOUND)
     aliceVision_sfmDataIO)
 ENDIF(AliceVision_FOUND)
 
+IF(WITH_OPENVDB AND OpenVDB_FOUND)
+    SET(PUBLIC_LIBRARIES
+        ${PUBLIC_LIBRARIES}
+        OpenVDB::openvdb
+    )
+	SET(SRC_FILES
+    	${SRC_FILES}
+		global_map/VDBMap.cpp
+	)
+ENDIF()
+
 IF(libfovis_FOUND)
     SET(INCLUDE_DIRS
 		${INCLUDE_DIRS}

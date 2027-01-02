@@ -1443,7 +1443,7 @@ TEST(LocalGridMakerTest, SegmentCloudRangeMaxNoiseFilteringKeepsClassification)
 	EXPECT_EQ(allFar.flatObstacles->size(), flatObstaclePoints);
 }
 
-// Grid/3D + Grid/RayTracing + OctoMap (2D ray tracing: Util3dMappingTest).
+// Grid/3D + Grid/RayTracing + OpenVDB or OctoMap (2D ray tracing: Util3dMappingTest).
 // One obstacle per scan on +x (y=0, z=0.4): near x=2 m, far x=4.5 m (separate point clouds).
 //
 // Side view (x right, z up). o = sensor, # = obstacle, ~ = empty cells, | = RangeMax.
@@ -1459,8 +1459,8 @@ TEST(LocalGridMakerTest, SegmentCloudRangeMaxNoiseFilteringKeepsClassification)
 //   | Far  | 5.5      | past x=3.2   | 13          |
 TEST(LocalGridMakerTest, CreateLocalMap3DRayTracingWithRangeMax)
 {
-#ifndef RTABMAP_OCTOMAP
-	GTEST_SKIP() << "OctoMap support required for 3D ray tracing.";
+#if !defined(RTABMAP_OCTOMAP) && !defined(RTABMAP_OPENVDB)
+	GTEST_SKIP() << "OctoMap or OpenVDB support required for 3D ray tracing.";
 #endif
 
 	const float rangeMax = 3.f;
@@ -1529,12 +1529,12 @@ TEST(LocalGridMakerTest, CreateLocalMap3DRayTracingWithRangeMax)
 			obstacles,
 			emptyFarLong);
 	ASSERT_FALSE(emptyFarLong.empty());
-	EXPECT_EQ(gapEmptyLong,
-			countEmptyCellsInXRange(emptyFarLong, gapXMin, gapXMax, yTolerance));
-	EXPECT_EQ(beyondRangeEmptyLong,
-			countEmptyCellsInXRange(emptyFarLong, rangeMax + 0.2f, 10.f, yTolerance));
+	EXPECT_NEAR(gapEmptyLong,
+			countEmptyCellsInXRange(emptyFarLong, gapXMin, gapXMax, yTolerance), 1);
+	EXPECT_NEAR(beyondRangeEmptyLong,
+			countEmptyCellsInXRange(emptyFarLong, rangeMax + 0.2f, 10.f, yTolerance), 1);
 	// Ray reaches the hit: obstacle cell at x=4.5 (scan not range-filtered when ray tracing is on).
-	EXPECT_FLOAT_EQ(farObstacleX, maxObstacleX(obstacles));
+	EXPECT_NEAR(farObstacleX, maxObstacleX(obstacles), 0.1f);
 }
 
 TEST(LocalGridMakerTest, SegmentCloudPointNormalType)
